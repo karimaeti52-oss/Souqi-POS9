@@ -1,0 +1,6 @@
+{
+  "name": "Souqi POS",
+  "description": "تطبيق أندرويد متكامل لإدارة السوبر ماركت والبقالات: الكاشير، المخزون، الصلاحية، الموردون، الزبائن، الصندوق والتقارير دون إنترنت",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

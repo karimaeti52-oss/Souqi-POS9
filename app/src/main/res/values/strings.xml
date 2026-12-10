@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">سوقي POS</string>
+    <string name="app_tagline">كل متجرك في جيبك</string>
+    <string name="nav_dashboard">الرئيسية</string>
+    <string name="nav_pos">الكاشير</string>
+    <string name="nav_inventory">المخزون</string>
+    <string name="nav_partners">الحسابات</string>
+    <string name="nav_more">المزيد</string>
+    <string name="cd_app_logo">شعار سوقي</string>
+    <string name="cd_scan_barcode">مسح الباركود بالكاميرا</string>
+</resources>
