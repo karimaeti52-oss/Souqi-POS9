@@ -15,6 +15,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Diagnose project root & verify Gradle wrapper
+        run: |
+          pwd
+          ls -la
+          find . -maxdepth 3 \( -name "gradlew*" -o -name "settings.gradle*" -o -name "gradle-wrapper*" \)
+          test -f settings.gradle.kts
+          test -f gradlew
+          test -f gradle/wrapper/gradle-wrapper.jar
+          test -f gradle/wrapper/gradle-wrapper.properties
+          if grep -q $'\r' gradlew; then
+            echo "Converting CRLF to LF in gradlew"
+            sed -i 's/\r$//' gradlew
+          fi
+          chmod +x gradlew
+          ls -la gradlew gradle/wrapper/
+
       - name: Set up JDK 21 (Temurin)
         uses: actions/setup-java@v4
         with:
@@ -35,17 +51,32 @@ jobs:
           echo "Using Android SDK at: $SDK_PATH"
           which sdkmanager
           sdkmanager --version
+          ls -la "$SDK_PATH/licenses"
 
       - name: Set up Gradle & caching
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare debug keystore & Gradle wrapper permissions
+      - name: Prepare debug keystore
         run: |
-          chmod +x gradlew
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            echo "Decoding debug.keystore from debug.keystore.base64"
             base64 -d debug.keystore.base64 > debug.keystore
           fi
-          test -f debug.keystore
+          if [ ! -f debug.keystore ]; then
+            echo "Generating temporary CI debug.keystore for debug build..."
+            keytool -genkeypair -noprompt \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          test -s debug.keystore
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+          ./gradlew --version
 
       - name: Run unit & Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace --console=plain
@@ -71,7 +102,7 @@ jobs:
           unzip -t "$APK_PATH" >/dev/null
           unzip -l "$APK_PATH" | grep -q "AndroidManifest.xml"
           unzip -l "$APK_PATH" | grep -q "resources.arsc"
-          unzip -l "$APK_PATH" | grep -q "classes.*\.dex"
+          unzip -l "$APK_PATH" | grep -qE "classes.*\.dex"
           ls -lh "$APK_PATH"
 
       - name: Upload Debug APK Artifact
