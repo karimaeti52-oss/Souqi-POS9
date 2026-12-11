@@ -3,19 +3,29 @@ package com.example.data.repository
 import androidx.room.withTransaction
 import com.example.core.datastore.SettingsDataStore
 import com.example.core.sync.newUuid
+import com.example.core.util.FinancialMath
 import com.example.core.util.FormatUtils
 import com.example.data.local.SouqiDatabase
 import com.example.data.local.entities.CashMovementEntity
 import com.example.data.local.entities.CashMovementType
 import com.example.data.local.entities.CashShiftEntity
 import com.example.data.local.entities.CashShiftStatus
+import com.example.data.local.entities.ProductBatchEntity
+import com.example.data.local.entities.ProductEntity
+import com.example.data.local.entities.PurchaseInvoiceEntity
+import com.example.data.local.entities.SaleInvoiceEntity
+import com.example.data.local.entities.SaleInvoiceItemEntity
+import com.example.data.local.entities.SupplierEntity
 import com.example.domain.model.BusinessReport
 import com.example.domain.model.DashboardSummary
+import com.example.domain.model.InventoryValuationReport
 import com.example.domain.model.SalesChartPoint
+import com.example.domain.model.SupplierSummaryStat
 import com.example.domain.model.TopProductStat
 import com.example.domain.repository.CashAndReportRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -50,11 +60,11 @@ class CashAndReportRepositoryImpl(
             transactionDao.observeOpenShift()
         ) { values ->
             @Suppress("UNCHECKED_CAST")
-            val sales = values[0] as List<com.example.data.local.entities.SaleInvoiceEntity>
+            val sales = values[0] as List<SaleInvoiceEntity>
             @Suppress("UNCHECKED_CAST")
-            val products = values[1] as List<com.example.data.local.entities.ProductEntity>
+            val products = values[1] as List<ProductEntity>
             @Suppress("UNCHECKED_CAST")
-            val expiringBatches = values[2] as List<com.example.data.local.entities.ProductBatchEntity>
+            val expiringBatches = values[2] as List<ProductBatchEntity>
             val customerDebt = values[3] as Double
             val supplierDebt = values[4] as Double
             @Suppress("UNCHECKED_CAST")
@@ -66,6 +76,7 @@ class CashAndReportRepositoryImpl(
             val todayStart = FormatUtils.startOfTodayMillis()
             val todaySalesList = sales.filter { it.createdAt >= todayStart }
             val todaySalesTotal = todaySalesList.sumOf { it.totalAmount }
+            // Historical profit strictly uses immutable COGS snapshot at sale time
             val todayGrossProfit = todaySalesList.sumOf { it.totalAmount - it.totalCostOfGoodsSold }
             val todayExpenses = movements
                 .filter { it.createdAt >= todayStart && it.type == CashMovementType.EXPENSE }
@@ -79,8 +90,8 @@ class CashAndReportRepositoryImpl(
             val monthlyChart = buildMonthlyChart(sales, movements)
 
             DashboardSummary(
-                todaySales = todaySalesTotal,
-                todayNetProfit = todayGrossProfit + todayOtherIncome - todayExpenses,
+                todaySales = FinancialMath.roundMoneyDouble(todaySalesTotal),
+                todayNetProfit = FinancialMath.roundMoneyDouble(todayGrossProfit + todayOtherIncome - todayExpenses),
                 todayInvoiceCount = todaySalesList.size,
                 totalProductCount = products.size,
                 lowStockCount = products.count { it.currentStock <= it.minStockAlert },
@@ -99,6 +110,9 @@ class CashAndReportRepositoryImpl(
     }
 
     override fun observeBusinessReport(startMillis: Long, endMillis: Long): Flow<BusinessReport> {
+        val now = System.currentTimeMillis()
+        val expThreshold = now + 30L * 86_400_000L
+
         return combine(
             transactionDao.observeAllSaleInvoices(),
             transactionDao.observeAllSaleItems(),
@@ -107,21 +121,27 @@ class CashAndReportRepositoryImpl(
             inventoryDao.observeAllProducts(),
             partnerDao.observeTotalCustomerDebt(),
             partnerDao.observeTotalSupplierDebt(),
-            transactionDao.observeOpenShift()
+            transactionDao.observeOpenShift(),
+            partnerDao.observeSuppliers(),
+            inventoryDao.observeExpiringBatches(expThreshold)
         ) { values ->
             @Suppress("UNCHECKED_CAST")
-            val allSales = values[0] as List<com.example.data.local.entities.SaleInvoiceEntity>
+            val allSales = values[0] as List<SaleInvoiceEntity>
             @Suppress("UNCHECKED_CAST")
-            val allSaleItems = values[1] as List<com.example.data.local.entities.SaleInvoiceItemEntity>
+            val allSaleItems = values[1] as List<SaleInvoiceItemEntity>
             @Suppress("UNCHECKED_CAST")
-            val allPurchases = values[2] as List<com.example.data.local.entities.PurchaseInvoiceEntity>
+            val allPurchases = values[2] as List<PurchaseInvoiceEntity>
             @Suppress("UNCHECKED_CAST")
             val allCash = values[3] as List<CashMovementEntity>
             @Suppress("UNCHECKED_CAST")
-            val allProducts = values[4] as List<com.example.data.local.entities.ProductEntity>
+            val allProducts = values[4] as List<ProductEntity>
             val custDebt = values[5] as Double
             val supDebt = values[6] as Double
             val openShift = values[7] as CashShiftEntity?
+            @Suppress("UNCHECKED_CAST")
+            val allSuppliers = values[8] as List<SupplierEntity>
+            @Suppress("UNCHECKED_CAST")
+            val expiringBatches = values[9] as List<ProductBatchEntity>
 
             val todayStart = FormatUtils.startOfTodayMillis()
             val weekStart = FormatUtils.startOfDaysAgoMillis(6)
@@ -132,12 +152,22 @@ class CashAndReportRepositoryImpl(
             val filteredPurchases = allPurchases.filter { it.createdAt in startMillis..endMillis }
             val filteredCash = allCash.filter { it.createdAt in startMillis..endMillis }
 
-            val totalSalesVal = filteredSales.sumOf { it.totalAmount }
-            val cogs = filteredSales.sumOf { it.totalCostOfGoodsSold }
-            val grossProfit = totalSalesVal - cogs
-            val expenses = filteredCash.filter { it.type == CashMovementType.EXPENSE }.sumOf { it.amount }
-            val otherIncome = filteredCash.filter { it.type == CashMovementType.OTHER_INCOME }.sumOf { it.amount }
-            val netProfit = grossProfit + otherIncome - expenses
+            // Strictly BigDecimal sum over stored invoice COGS snapshots (immutable historical cost)
+            val totalSalesBd = filteredSales.fold(BigDecimal.ZERO) { acc, inv -> acc.add(BigDecimal.valueOf(inv.totalAmount)) }
+            val cogsBd = filteredSales.fold(BigDecimal.ZERO) { acc, inv -> acc.add(BigDecimal.valueOf(inv.totalCostOfGoodsSold)) }
+            val grossProfitBd = totalSalesBd.subtract(cogsBd)
+            val expensesBd = filteredCash.filter { it.type == CashMovementType.EXPENSE }
+                .fold(BigDecimal.ZERO) { acc, c -> acc.add(BigDecimal.valueOf(c.amount)) }
+            val otherIncomeBd = filteredCash.filter { it.type == CashMovementType.OTHER_INCOME }
+                .fold(BigDecimal.ZERO) { acc, c -> acc.add(BigDecimal.valueOf(c.amount)) }
+            val netProfitBd = grossProfitBd.add(otherIncomeBd).subtract(expensesBd)
+
+            val totalDebtCollected = filteredCash
+                .filter { it.type == CashMovementType.CUSTOMER_DEBT_PAYMENT }
+                .sumOf { it.amount }
+            val totalRefunds = filteredCash
+                .filter { it.type == CashMovementType.SALE_REFUND }
+                .sumOf { it.amount }
 
             val itemsInPeriod = allSaleItems.filter { it.invoiceId in filteredSaleIds }
             val topProducts = itemsInPeriod
@@ -148,6 +178,7 @@ class CashAndReportRepositoryImpl(
                         val ratio = if (it.quantitySold > 0) (it.quantitySold - it.returnedQuantity).coerceAtLeast(0.0) / it.quantitySold else 0.0
                         it.lineTotal * ratio
                     }
+                    // Strictly uses unitCostAtSale snapshot captured when item was sold
                     val netCost = list.sumOf {
                         val remQty = (it.quantitySold - it.returnedQuantity).coerceAtLeast(0.0)
                         remQty * it.unitCostAtSale
@@ -156,8 +187,8 @@ class CashAndReportRepositoryImpl(
                         productId = productId,
                         productName = list.first().productNameSnapshot,
                         totalQuantitySold = netQty,
-                        totalRevenue = netRev,
-                        totalProfit = netRev - netCost
+                        totalRevenue = FinancialMath.roundMoneyDouble(netRev),
+                        totalProfit = FinancialMath.roundMoneyDouble(netRev - netCost)
                     )
                 }
                 .filter { it.totalQuantitySold > 0.0 }
@@ -169,23 +200,54 @@ class CashAndReportRepositoryImpl(
                 .map { it.productId }
                 .toSet()
 
-            val stagnant = allProducts.filter { it.id !in soldIdsInMonth && it.currentStock > 0.0 }.take(15)
+            val stagnant = allProducts.filter { it.id !in soldIdsInMonth && it.currentStock > 0.0 }.take(20)
+
+            // Current Inventory Valuation (at cost & at retail price)
+            val activeWithStock = allProducts.filter { it.currentStock > 0.0 }
+            val valCostBd = activeWithStock.fold(BigDecimal.ZERO) { acc, p ->
+                acc.add(BigDecimal.valueOf(p.currentStock).multiply(BigDecimal.valueOf(p.purchasePrice)))
+            }
+            val valRetailBd = activeWithStock.fold(BigDecimal.ZERO) { acc, p ->
+                acc.add(BigDecimal.valueOf(p.currentStock).multiply(BigDecimal.valueOf(p.salePrice)))
+            }
+            val inventoryValuation = InventoryValuationReport(
+                totalCostValue = FinancialMath.roundMoney(valCostBd).toDouble(),
+                totalRetailValue = FinancialMath.roundMoney(valRetailBd).toDouble(),
+                expectedProfitValue = FinancialMath.roundMoney(valRetailBd.subtract(valCostBd)).toDouble(),
+                activeProductCount = activeWithStock.size
+            )
+
+            // Supplier movement summary
+            val supplierSummaries = allSuppliers.map { sup ->
+                val supPurchases = filteredPurchases.filter { it.supplierId == sup.id }
+                SupplierSummaryStat(
+                    supplier = sup,
+                    totalPurchasesAmount = FinancialMath.roundMoneyDouble(supPurchases.sumOf { it.totalAmount }),
+                    purchaseCount = supPurchases.size,
+                    lastPurchaseAt = supPurchases.maxOfOrNull { it.createdAt }
+                )
+            }.sortedByDescending { it.totalPurchasesAmount + it.supplier.currentBalance }
 
             BusinessReport(
-                todaySales = allSales.filter { it.createdAt >= todayStart }.sumOf { it.totalAmount },
-                weekSales = allSales.filter { it.createdAt >= weekStart }.sumOf { it.totalAmount },
-                monthSales = allSales.filter { it.createdAt >= monthStart }.sumOf { it.totalAmount },
-                totalPurchases = filteredPurchases.sumOf { it.totalAmount },
-                costOfGoodsSold = cogs,
-                grossProfit = grossProfit,
-                totalExpenses = expenses,
-                otherIncome = otherIncome,
-                netProfit = netProfit,
+                todaySales = FinancialMath.roundMoneyDouble(allSales.filter { it.createdAt >= todayStart }.sumOf { it.totalAmount }),
+                weekSales = FinancialMath.roundMoneyDouble(allSales.filter { it.createdAt >= weekStart }.sumOf { it.totalAmount }),
+                monthSales = FinancialMath.roundMoneyDouble(allSales.filter { it.createdAt >= monthStart }.sumOf { it.totalAmount }),
+                totalPurchases = FinancialMath.roundMoneyDouble(filteredPurchases.sumOf { it.totalAmount }),
+                costOfGoodsSold = FinancialMath.roundMoney(cogsBd).toDouble(),
+                grossProfit = FinancialMath.roundMoney(grossProfitBd).toDouble(),
+                totalExpenses = FinancialMath.roundMoney(expensesBd).toDouble(),
+                otherIncome = FinancialMath.roundMoney(otherIncomeBd).toDouble(),
+                netProfit = FinancialMath.roundMoney(netProfitBd).toDouble(),
                 totalCustomerDebt = custDebt,
                 totalSupplierDebt = supDebt,
                 currentDrawerCash = openShift?.expectedCashBalance ?: 0.0,
                 topSellingProducts = topProducts,
-                stagnantProducts = stagnant
+                stagnantProducts = stagnant,
+                inventoryValuation = inventoryValuation,
+                supplierSummaries = supplierSummaries,
+                expiringSoonBatches = expiringBatches,
+                totalCustomerPaymentsCollected = FinancialMath.roundMoneyDouble(totalDebtCollected),
+                totalRefunds = FinancialMath.roundMoneyDouble(totalRefunds)
             )
         }
     }
@@ -220,7 +282,7 @@ class CashAndReportRepositoryImpl(
         db.withTransaction {
             val shift = transactionDao.getOpenShift() ?: error("لا توجد وردية مفتوحة")
             require(shift.id == shiftId) { "الوردية المحددة غير مفتوحة" }
-            val discrepancy = actualCashCounted - shift.expectedCashBalance
+            val discrepancy = FinancialMath.subtractMoney(actualCashCounted, shift.expectedCashBalance)
             val closed = shift.copy(
                 closedAt = now,
                 actualCashCounted = actualCashCounted,
@@ -268,14 +330,14 @@ class CashAndReportRepositoryImpl(
                     CashMovementType.SALE_REFUND -> -amount
                 }
                 transactionDao.updateShift(
-                    openShift.copy(expectedCashBalance = openShift.expectedCashBalance + delta)
+                    openShift.copy(expectedCashBalance = FinancialMath.addMoney(openShift.expectedCashBalance, delta))
                 )
             }
         }
     }
 
     private fun buildDailyChart(
-        sales: List<com.example.data.local.entities.SaleInvoiceEntity>,
+        sales: List<SaleInvoiceEntity>,
         movements: List<CashMovementEntity>
     ): List<SalesChartPoint> {
         val dayFormat = SimpleDateFormat("MM/dd", Locale.US)
@@ -298,7 +360,7 @@ class CashAndReportRepositoryImpl(
     }
 
     private fun buildWeeklyChart(
-        sales: List<com.example.data.local.entities.SaleInvoiceEntity>,
+        sales: List<SaleInvoiceEntity>,
         movements: List<CashMovementEntity>
     ): List<SalesChartPoint> {
         return (3 downTo 0).map { weekOffset ->
@@ -316,7 +378,7 @@ class CashAndReportRepositoryImpl(
     }
 
     private fun buildMonthlyChart(
-        sales: List<com.example.data.local.entities.SaleInvoiceEntity>,
+        sales: List<SaleInvoiceEntity>,
         movements: List<CashMovementEntity>
     ): List<SalesChartPoint> {
         val monthFormat = SimpleDateFormat("MM/yy", Locale.US)

@@ -13,16 +13,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Receipt
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -67,8 +72,10 @@ import com.example.data.local.entities.CustomerTransactionType
 import com.example.data.local.entities.ProductEntity
 import com.example.data.local.entities.PurchaseInvoiceEntity
 import com.example.data.local.entities.PurchaseInvoiceItemEntity
+import com.example.data.local.entities.PurchasePriceHistoryEntity
 import com.example.data.local.entities.SupplierEntity
 import com.example.data.local.entities.SupplierTransactionType
+import com.example.data.local.entities.UnitEntity
 import com.example.domain.model.PurchaseItemDraft
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.StatusPill
@@ -83,11 +90,13 @@ import java.util.Locale
 @Composable
 fun PartnersScreen(
     viewModel: PartnersViewModel,
+    onOpenDebtLedger: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val customers by viewModel.customers.collectAsStateWithLifecycle()
     val suppliers by viewModel.suppliers.collectAsStateWithLifecycle()
     val purchases by viewModel.purchases.collectAsStateWithLifecycle()
+    val priceHistory by viewModel.purchasePriceHistory.collectAsStateWithLifecycle()
     val products by viewModel.products.collectAsStateWithLifecycle()
     val units by viewModel.units.collectAsStateWithLifecycle()
     val currencies by viewModel.currencies.collectAsStateWithLifecycle()
@@ -105,6 +114,7 @@ fun PartnersScreen(
     var showCustomerDialog by remember { mutableStateOf(false) }
     var showSupplierDialog by remember { mutableStateOf(false) }
     var showPurchaseDialog by remember { mutableStateOf(false) }
+    var showPriceComparisonDialog by remember { mutableStateOf(false) }
     var payCustomerTarget by remember { mutableStateOf<CustomerEntity?>(null) }
     var paySupplierTarget by remember { mutableStateOf<SupplierEntity?>(null) }
     var purchaseReturnTarget by remember {
@@ -141,7 +151,10 @@ fun PartnersScreen(
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            PrimaryTabRow(selectedTabIndex = tabIndex) {
+            PrimaryTabRow(
+                selectedTabIndex = tabIndex,
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
                 Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text("الزبائن والديون") })
                 Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text("الموردون") })
                 Tab(selected = tabIndex == 2, onClick = { tabIndex = 2 }, text = { Text("المشتريات") })
@@ -150,11 +163,13 @@ fun PartnersScreen(
             when (tabIndex) {
                 0 -> CustomersTab(
                     customers = customers,
+                    onOpenDebtLedger = onOpenDebtLedger,
                     onSelectCustomer = { viewModel.selectCustomer(it.id) },
                     onRecordPayment = { payCustomerTarget = it }
                 )
                 1 -> SuppliersTab(
                     suppliers = suppliers,
+                    onOpenPriceComparison = { showPriceComparisonDialog = true },
                     onSelectSupplier = { viewModel.selectSupplier(it.id) },
                     onRecordPayment = { paySupplierTarget = it }
                 )
@@ -218,13 +233,12 @@ fun PartnersScreen(
         )
     }
 
-    // Customer Statement Dialog
     selectedCustomerId?.let { cid ->
         val customer = customers.firstOrNull { it.id == cid }
         if (customer != null) {
             AlertDialog(
                 onDismissRequest = { viewModel.selectCustomer(null) },
-                title = { Text("كشف حساب: ${customer.name}", fontWeight = FontWeight.Bold) },
+                title = { Text("ملخص حساب: ${customer.name}", fontWeight = FontWeight.Bold) },
                 text = {
                     LazyColumn(modifier = Modifier.height(340.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item {
@@ -234,21 +248,35 @@ fun PartnersScreen(
                                 color = if (customer.currentDebt > 0) AlertRed else EmeraldSuccess,
                                 fontWeight = FontWeight.Bold
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    onOpenDebtLedger()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("إدارة الحساب في دفتر الديون الكامل")
+                            }
                             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                             Text("حركات الحساب (${customerTxs.size})", fontWeight = FontWeight.Bold)
                         }
-                        items(customerTxs, key = { it.id }) { tx ->
+                        items(customerTxs.filter { !it.isVoided }, key = { it.id }) { tx ->
                             val typeAr = when (tx.type) {
                                 CustomerTransactionType.INVOICE_DEBT -> "دين فاتورة"
                                 CustomerTransactionType.PAYMENT_RECEIVED -> "دفعة مستلمة"
                                 CustomerTransactionType.RETURN_CREDIT -> "خصم مرتجع"
                                 CustomerTransactionType.OPENING_BALANCE -> "رصيد افتتاحي"
                             }
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))) {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                                 Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(typeAr, fontWeight = FontWeight.SemiBold)
                                         Text(FormatUtils.formatMoney(tx.amount), fontWeight = FontWeight.Bold)
+                                    }
+                                    if (tx.itemsSummary.isNotBlank()) {
+                                        Text(tx.itemsSummary, style = MaterialTheme.typography.labelSmall)
                                     }
                                     Text("${FormatUtils.formatDateTime(tx.createdAt)} • الرصيد بعد: ${FormatUtils.formatMoney(tx.balanceAfter)}", style = MaterialTheme.typography.labelSmall)
                                 }
@@ -276,7 +304,6 @@ fun PartnersScreen(
         }
     }
 
-    // Supplier Statement Dialog
     selectedSupplierId?.let { sid ->
         val supplier = suppliers.firstOrNull { it.id == sid }
         if (supplier != null) {
@@ -300,7 +327,7 @@ fun PartnersScreen(
                                 SupplierTransactionType.PURCHASE_RETURN -> "مرتجع شراء"
                                 SupplierTransactionType.OPENING_BALANCE -> "رصيد افتتاحي"
                             }
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))) {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                                 Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(typeAr, fontWeight = FontWeight.SemiBold)
@@ -323,6 +350,14 @@ fun PartnersScreen(
                 }
             )
         }
+    }
+
+    if (showPriceComparisonDialog) {
+        SupplierPriceComparisonDialog(
+            products = products,
+            priceHistory = priceHistory,
+            onDismiss = { showPriceComparisonDialog = false }
+        )
     }
 
     if (showPurchaseDialog) {
@@ -365,26 +400,53 @@ fun PartnersScreen(
 @Composable
 private fun CustomersTab(
     customers: List<CustomerEntity>,
+    onOpenDebtLedger: () -> Unit,
     onSelectCustomer: (CustomerEntity) -> Unit,
     onRecordPayment: (CustomerEntity) -> Unit
 ) {
-    if (customers.isEmpty()) {
-        EmptyStatePanel(
-            icon = Icons.Default.People,
-            title = "لا يوجد زبائن مسجلون",
-            subtitle = "أضف زبائنك لتتبع الديون والدفعات وكشف الحساب."
-        )
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 80.dp)
-        ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 80.dp)
+    ) {
+        item {
+            Card(
+                onClick = onOpenDebtLedger,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.testTag("partners_open_debt_ledger_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("فتح دفتر الديون الكامل", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text("إضافة دين بالتفصيل، تعديل وإلغاء مع سجل تدقيق، كشف وتذكير واتساب", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                }
+            }
+        }
+
+        if (customers.isEmpty()) {
+            item {
+                EmptyStatePanel(
+                    icon = Icons.Default.People,
+                    title = "لا يوجد زبائن مسجلون",
+                    subtitle = "أضف زبائنك لتتبع الديون والدفعات وكشف الحساب."
+                )
+            }
+        } else {
             items(customers, key = { it.id }) { cust ->
                 Card(
                     onClick = { onSelectCustomer(cust) },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -412,26 +474,40 @@ private fun CustomersTab(
 @Composable
 private fun SuppliersTab(
     suppliers: List<SupplierEntity>,
+    onOpenPriceComparison: () -> Unit,
     onSelectSupplier: (SupplierEntity) -> Unit,
     onRecordPayment: (SupplierEntity) -> Unit
 ) {
-    if (suppliers.isEmpty()) {
-        EmptyStatePanel(
-            icon = Icons.Default.LocalShipping,
-            title = "لا يوجد موردون مسجلون",
-            subtitle = "أضف الموردين لإدارة فواتير الشراء والذمم المستحقة."
-        )
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 80.dp)
-        ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 80.dp)
+    ) {
+        item {
+            OutlinedButton(
+                onClick = onOpenPriceComparison,
+                modifier = Modifier.fillMaxWidth().testTag("suppliers_price_comparison_button")
+            ) {
+                Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("مقارنة أسعار الموردين وتغيّر التكلفة")
+            }
+        }
+
+        if (suppliers.isEmpty()) {
+            item {
+                EmptyStatePanel(
+                    icon = Icons.Default.LocalShipping,
+                    title = "لا يوجد موردون مسجلون",
+                    subtitle = "أضف الموردين لإدارة فواتير الشراء والذمم المستحقة."
+                )
+            }
+        } else {
             items(suppliers, key = { it.id }) { sup ->
                 Card(
                     onClick = { onSelectSupplier(sup) },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -457,6 +533,85 @@ private fun SuppliersTab(
 }
 
 @Composable
+private fun SupplierPriceComparisonDialog(
+    products: List<ProductEntity>,
+    priceHistory: List<PurchasePriceHistoryEntity>,
+    onDismiss: () -> Unit
+) {
+    var selectedProduct by remember { mutableStateOf(products.firstOrNull()) }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val prodHistory = remember(selectedProduct, priceHistory) {
+        val pid = selectedProduct?.id
+        if (pid == null) emptyList() else priceHistory.filter { it.productId == pid }
+    }
+    val supplierStats = remember(prodHistory) {
+        prodHistory
+            .filter { !it.supplierNameSnapshot.isNullOrBlank() }
+            .groupBy { it.supplierNameSnapshot!! }
+            .map { (supName, list) ->
+                val latest = list.maxByOrNull { it.createdAt }!!
+                val minPrice = list.minOf { it.newPurchasePrice }
+                Triple(supName, latest.newPurchasePrice, minPrice)
+            }
+            .sortedBy { it.second }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("مقارنة أسعار الشراء والموردين", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box {
+                    OutlinedButton(onClick = { menuExpanded = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("المنتج: ${selectedProduct?.name ?: "لا توجد منتجات"}")
+                    }
+                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        products.forEach { p ->
+                            DropdownMenuItem(text = { Text(p.name) }, onClick = {
+                                selectedProduct = p
+                                menuExpanded = false
+                            })
+                        }
+                    }
+                }
+
+                if (supplierStats.isEmpty() && prodHistory.isEmpty()) {
+                    Text("لا يوجد سجل تغيّر أسعار شراء لهذا المنتج بعد.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    LazyColumn(modifier = Modifier.height(260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (supplierStats.isNotEmpty()) {
+                            item {
+                                Text("أحدث الأسعار حسب المورد (الأرخص أولاً):", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                            }
+                            items(supplierStats) { (supName, latestPrice, minPrice) ->
+                                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                                    Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(supName, fontWeight = FontWeight.Bold)
+                                        Text("الأحدث: ${FormatUtils.formatMoney(latestPrice)} (أقل: ${FormatUtils.formatMoney(minPrice)})")
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            Text("سجل التغيرات:", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                        }
+                        items(prodHistory, key = { it.id }) { h ->
+                            Text(
+                                "• ${FormatUtils.formatDate(h.createdAt)} | ${h.supplierNameSnapshot ?: "تعديل مباشر"}: ${FormatUtils.formatMoney(h.oldPurchasePrice)} -> ${FormatUtils.formatMoney(h.newPurchasePrice)}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("إغلاق") } }
+    )
+}
+
+@Composable
 private fun PurchasesTab(
     purchases: List<PurchaseInvoiceEntity>,
     onOpenReturn: (PurchaseInvoiceEntity) -> Unit
@@ -474,7 +629,10 @@ private fun PurchasesTab(
             contentPadding = PaddingValues(bottom = 80.dp)
         ) {
             items(purchases, key = { it.id }) { p ->
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -489,7 +647,7 @@ private fun PurchasesTab(
                             )
                         }
                         IconButton(onClick = { onOpenReturn(p) }) {
-                            Icon(Icons.Default.Undo, contentDescription = "مرتجع شراء", tint = AlertRed)
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "مرتجع شراء", tint = AlertRed)
                         }
                     }
                 }
@@ -575,7 +733,7 @@ private fun PaymentEntryDialog(
 private fun CreatePurchaseDialog(
     suppliers: List<SupplierEntity>,
     products: List<ProductEntity>,
-    units: List<com.example.data.local.entities.UnitEntity>,
+    units: List<UnitEntity>,
     currencyCode: String,
     onDismiss: () -> Unit,
     onComplete: (supplierId: String?, items: List<PurchaseItemDraft>, discount: Double, paid: Double, fromDrawer: Boolean, notes: String) -> Unit

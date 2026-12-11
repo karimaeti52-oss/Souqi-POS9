@@ -16,6 +16,9 @@ interface InventoryDao {
     @Query("SELECT * FROM products WHERE isDeleted = 0 ORDER BY name ASC")
     fun observeAllProducts(): Flow<List<ProductEntity>>
 
+    @Query("SELECT * FROM products WHERE isDeleted = 0 AND isQuickAccess = 1 ORDER BY name ASC")
+    fun observeQuickAccessProducts(): Flow<List<ProductEntity>>
+
     @Query("SELECT * FROM products WHERE isDeleted = 0 AND currentStock <= minStockAlert ORDER BY currentStock ASC")
     fun observeLowStockProducts(): Flow<List<ProductEntity>>
 
@@ -34,6 +37,9 @@ interface InventoryDao {
     @Query("SELECT * FROM products WHERE barcode = :barcode AND isDeleted = 0 LIMIT 1")
     suspend fun getProductByBarcode(barcode: String): ProductEntity?
 
+    @Query("SELECT * FROM products WHERE scalePluCode = :pluCode AND isDeleted = 0 LIMIT 1")
+    suspend fun getProductByPluCode(pluCode: String): ProductEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProduct(product: ProductEntity)
 
@@ -45,6 +51,13 @@ interface InventoryDao {
 
     @Query("UPDATE products SET currentStock = currentStock + :delta, updatedAt = :now WHERE id = :productId")
     suspend fun adjustProductStock(productId: String, delta: Double, now: Long)
+
+    @Query(
+        "UPDATE products SET currentStock = currentStock + :delta, " +
+            "stockBaseGramsOrUnits = stockBaseGramsOrUnits + :deltaIntUnits, " +
+            "updatedAt = :now WHERE id = :productId"
+    )
+    suspend fun adjustProductStockWithInt(productId: String, delta: Double, deltaIntUnits: Long, now: Long)
 
     @Query("UPDATE products SET isDeleted = 1, updatedAt = :now WHERE id = :productId")
     suspend fun softDeleteProduct(productId: String, now: Long)

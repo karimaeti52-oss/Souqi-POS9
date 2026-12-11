@@ -10,6 +10,7 @@ import java.util.Locale
 object FormatUtils {
     private val latinSymbols = DecimalFormatSymbols(Locale.US)
     private val moneyFormatter = DecimalFormat("#,##0.##", latinSymbols)
+    private val rawNumberFormatter = DecimalFormat("0.##", latinSymbols)
     private val qtyFormatter = DecimalFormat("#,##0.###", latinSymbols)
 
     fun formatMoney(amount: Double, symbol: String = ""): String {
@@ -18,9 +19,18 @@ object FormatUtils {
         return if (symbol.isBlank()) formatted else "$formatted $symbol"
     }
 
+    fun formatRawNumber(value: Double): String {
+        val clean = if (kotlin.math.abs(value) < 0.005) 0.0 else value
+        return rawNumberFormatter.format(clean)
+    }
+
     fun formatQty(qty: Double): String {
         val clean = if (kotlin.math.abs(qty) < 0.0005) 0.0 else qty
         return qtyFormatter.format(clean)
+    }
+
+    fun formatWeightDisplay(grams: Long, isLiquid: Boolean = false): String {
+        return FinancialMath.formatWeightDisplay(grams, isLiquid)
     }
 
     fun formatDateTime(millis: Long): String {

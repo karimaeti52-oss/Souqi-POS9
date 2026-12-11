@@ -1,10 +1,12 @@
 package com.example.domain.model
 
-import com.example.data.local.entities.CashMovementType
+import com.example.core.util.FinancialMath
+import com.example.core.util.ParsedScaleBarcode
 import com.example.data.local.entities.CashShiftEntity
 import com.example.data.local.entities.CurrencyEntity
 import com.example.data.local.entities.CustomerEntity
 import com.example.data.local.entities.PaymentMethod
+import com.example.data.local.entities.PriceMode
 import com.example.data.local.entities.ProductBatchEntity
 import com.example.data.local.entities.ProductEntity
 import com.example.data.local.entities.ProductUnitConversionEntity
@@ -28,13 +30,39 @@ data class CartItemDraft(
     val conversionFactor: Double,
     val quantity: Double,
     val unitPrice: Double,
-    val itemDiscount: Double = 0.0
+    val itemDiscount: Double = 0.0,
+    val isWeighted: Boolean = false,
+    val weightGrams: Long = 0L,
+    val overrideLineTotal: Double? = null,
+    val priceMode: PriceMode = PriceMode.RETAIL,
+    val promotionId: String? = null,
+    val promotionDiscount: Double = 0.0
 ) {
+    val grossTotal: Double
+        get() = when {
+            overrideLineTotal != null -> FinancialMath.roundMoneyDouble(overrideLineTotal)
+            isWeighted && weightGrams > 0L -> FinancialMath.calculateWeightedTotalDouble(unitPrice, weightGrams)
+            else -> FinancialMath.calculateLineTotal(unitPrice, quantity, 0.0)
+        }
+
     val lineTotal: Double
-        get() = (quantity * unitPrice - itemDiscount).coerceAtLeast(0.0)
+        get() = FinancialMath.subtractMoney(grossTotal, itemDiscount).coerceAtLeast(0.0)
+
     val baseQuantity: Double
-        get() = quantity * conversionFactor
+        get() = if (isWeighted && weightGrams > 0L && conversionFactor == 1.0) {
+            FinancialMath.gramsToKg(weightGrams)
+        } else {
+            quantity * conversionFactor
+        }
 }
+
+data class ScaleBarcodeParseOutcome(
+    val product: ProductEntity,
+    val conversion: ProductUnitConversionEntity? = null,
+    val parsedScale: ParsedScaleBarcode? = null,
+    val weightGrams: Long? = null,
+    val embeddedTotalPrice: Double? = null
+)
 
 data class SaleCheckoutRequest(
     val invoiceId: String,
@@ -45,7 +73,8 @@ data class SaleCheckoutRequest(
     val invoiceDiscount: Double,
     val cashTendered: Double,
     val paymentMethod: PaymentMethod,
-    val notes: String = ""
+    val notes: String = "",
+    val priceMode: PriceMode = PriceMode.RETAIL
 )
 
 data class SaleCompletionResult(
@@ -65,7 +94,7 @@ data class PurchaseItemDraft(
     val expiryDate: Long? = null,
     val batchNumber: String = ""
 ) {
-    val lineTotal: Double get() = quantity * unitCost
+    val lineTotal: Double get() = FinancialMath.calculateLineTotal(unitCost, quantity, 0.0)
     val baseQuantity: Double get() = quantity * conversionFactor
 }
 
@@ -121,6 +150,20 @@ data class TopProductStat(
     val totalProfit: Double
 )
 
+data class SupplierSummaryStat(
+    val supplier: SupplierEntity,
+    val totalPurchasesAmount: Double,
+    val purchaseCount: Int,
+    val lastPurchaseAt: Long?
+)
+
+data class InventoryValuationReport(
+    val totalCostValue: Double = 0.0,
+    val totalRetailValue: Double = 0.0,
+    val expectedProfitValue: Double = 0.0,
+    val activeProductCount: Int = 0
+)
+
 data class BusinessReport(
     val todaySales: Double = 0.0,
     val weekSales: Double = 0.0,
@@ -135,7 +178,40 @@ data class BusinessReport(
     val totalSupplierDebt: Double = 0.0,
     val currentDrawerCash: Double = 0.0,
     val topSellingProducts: List<TopProductStat> = emptyList(),
-    val stagnantProducts: List<ProductEntity> = emptyList()
+    val stagnantProducts: List<ProductEntity> = emptyList(),
+    val inventoryValuation: InventoryValuationReport = InventoryValuationReport(),
+    val supplierSummaries: List<SupplierSummaryStat> = emptyList(),
+    val expiringSoonBatches: List<ProductBatchEntity> = emptyList(),
+    val totalCustomerPaymentsCollected: Double = 0.0,
+    val totalRefunds: Double = 0.0
+)
+
+data class StockAuditLineInput(
+    val productId: String,
+    val productName: String,
+    val expectedStock: Double,
+    val countedStock: Double,
+    val unitCost: Double
+)
+
+data class ProductImportRow(
+    val name: String,
+    val barcode: String? = null,
+    val categoryName: String? = null,
+    val unitName: String? = null,
+    val purchasePrice: Double = 0.0,
+    val salePrice: Double = 0.0,
+    val wholesalePrice: Double = 0.0,
+    val currentStock: Double = 0.0,
+    val minStockAlert: Double = 5.0,
+    val isWeighted: Boolean = false
+)
+
+data class ExcelImportSummary(
+    val insertedCount: Int,
+    val updatedCount: Int,
+    val skippedCount: Int,
+    val errors: List<String> = emptyList()
 )
 
 data class BackupValidationResult(

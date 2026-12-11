@@ -2,13 +2,17 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.datastore.SettingsDataStore
+import com.example.core.datastore.StoreSettings
 import com.example.core.sync.newUuid
 import com.example.data.local.entities.CurrencyEntity
 import com.example.data.local.entities.CustomerEntity
 import com.example.data.local.entities.CustomerTransactionEntity
+import com.example.data.local.entities.DebtAuditLogEntity
 import com.example.data.local.entities.ProductEntity
 import com.example.data.local.entities.PurchaseInvoiceEntity
 import com.example.data.local.entities.PurchaseInvoiceItemEntity
+import com.example.data.local.entities.PurchasePriceHistoryEntity
 import com.example.data.local.entities.SaleInvoiceEntity
 import com.example.data.local.entities.SupplierEntity
 import com.example.data.local.entities.SupplierTransactionEntity
@@ -31,17 +35,29 @@ import kotlinx.coroutines.launch
 class PartnersViewModel(
     private val partnerRepository: PartnerRepository,
     inventoryRepository: InventoryRepository,
-    currencyRepository: CurrencyRepository
+    currencyRepository: CurrencyRepository,
+    settingsDataStore: SettingsDataStore
 ) : ViewModel() {
+
+    val settings: StateFlow<StoreSettings> = settingsDataStore.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StoreSettings())
 
     val customers: StateFlow<List<CustomerEntity>> = partnerRepository.observeCustomers()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allCustomerTransactions: StateFlow<List<CustomerTransactionEntity>> =
+        partnerRepository.observeAllCustomerTransactions()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val suppliers: StateFlow<List<SupplierEntity>> = partnerRepository.observeSuppliers()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val purchases: StateFlow<List<PurchaseInvoiceEntity>> = partnerRepository.observeAllPurchases()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val purchasePriceHistory: StateFlow<List<PurchasePriceHistoryEntity>> =
+        inventoryRepository.observePurchasePriceHistory()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val products: StateFlow<List<ProductEntity>> = inventoryRepository.observeProducts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -61,6 +77,11 @@ class PartnersViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedCustomerAuditLogs: StateFlow<List<DebtAuditLogEntity>> = _selectedCustomerId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else partnerRepository.observeDebtAuditLogs(id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val selectedCustomerInvoices: StateFlow<List<SaleInvoiceEntity>> = _selectedCustomerId
         .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else partnerRepository.observeCustomerInvoices(id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -74,7 +95,8 @@ class PartnersViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val selectedSupplierPurchases: StateFlow<List<PurchaseInvoiceEntity>> = _selectedSupplierId
+    val selectedSupplierPurchases: StateFlow<List<PurchaseInvoiceEntity>> = _selectedCustomerId
+        .let { _selectedSupplierId }
         .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else partnerRepository.observeSupplierPurchases(id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -111,6 +133,58 @@ class PartnersViewModel(
         viewModelScope.launch {
             partnerRepository.recordCustomerPayment(customerId, amount, notes)
                 .onSuccess { _message.value = "تم تسجيل الدفعة وتحديث الرصيد والصندوق" }
+                .onFailure { _message.value = it.message }
+        }
+    }
+
+    fun addManualCustomerDebt(
+        customerId: String,
+        totalAmount: Double,
+        paidNow: Double,
+        itemsSummary: String,
+        notes: String,
+        addPaidToDrawer: Boolean = true
+    ) {
+        viewModelScope.launch {
+            partnerRepository.addManualCustomerDebt(
+                customerId = customerId,
+                totalAmount = totalAmount,
+                paidNow = paidNow,
+                itemsSummary = itemsSummary,
+                notes = notes,
+                addPaidToDrawer = addPaidToDrawer
+            )
+                .onSuccess { _message.value = "تمت إضافة الدين في الدفتر بنجاح" }
+                .onFailure { _message.value = it.message }
+        }
+    }
+
+    fun editCustomerTransaction(
+        transactionId: String,
+        newAmount: Double,
+        newPaidAmount: Double,
+        newItemsSummary: String,
+        newNotes: String,
+        reason: String
+    ) {
+        viewModelScope.launch {
+            partnerRepository.editCustomerTransaction(
+                transactionId = transactionId,
+                newAmount = newAmount,
+                newPaidAmount = newPaidAmount,
+                newItemsSummary = newItemsSummary,
+                newNotes = newNotes,
+                reason = reason
+            )
+                .onSuccess { _message.value = "تم تعديل الحركة وإعادة احتساب الرصيد وتسجيل التدقيق" }
+                .onFailure { _message.value = it.message }
+        }
+    }
+
+    fun voidCustomerTransaction(transactionId: String, reason: String) {
+        viewModelScope.launch {
+            partnerRepository.voidCustomerTransaction(transactionId, reason)
+                .onSuccess { _message.value = "تم إلغاء الحركة وإعادة احتساب رصيد الزبون" }
                 .onFailure { _message.value = it.message }
         }
     }

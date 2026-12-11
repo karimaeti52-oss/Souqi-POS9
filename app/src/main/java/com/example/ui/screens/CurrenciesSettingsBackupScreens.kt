@@ -28,9 +28,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -41,6 +44,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,8 +75,11 @@ import coil.compose.AsyncImage
 import com.example.core.datastore.PrinterConnectionType
 import com.example.core.datastore.PrinterPaperFormat
 import com.example.core.datastore.ThemeMode
+import com.example.core.sync.newUuid
 import com.example.core.util.FormatUtils
+import com.example.core.util.ScaleValueType
 import com.example.data.local.entities.CurrencyEntity
+import com.example.data.local.entities.ScaleBarcodeConfigEntity
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AlertRed
 import com.example.ui.theme.EmeraldSuccess
@@ -231,6 +238,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val scaleConfigs by viewModel.scaleConfigs.collectAsStateWithLifecycle()
     val message by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -251,6 +259,12 @@ fun SettingsScreen(
     var expiryDays by remember(settings.expiryAlertDays) { mutableStateOf(settings.expiryAlertDays.toString()) }
     var themeMode by remember(settings.themeMode) { mutableStateOf(settings.themeMode) }
     var languageCode by remember(settings.languageCode) { mutableStateOf(settings.languageCode) }
+
+    var barcodeSoundEnabled by remember(settings.barcodeSoundEnabled) { mutableStateOf(settings.barcodeSoundEnabled) }
+    var barcodeVibrationEnabled by remember(settings.barcodeVibrationEnabled) { mutableStateOf(settings.barcodeVibrationEnabled) }
+    var defaultCountryCode by remember(settings.defaultCountryCode) { mutableStateOf(settings.defaultCountryCode) }
+    var scaleBarcodeEnabled by remember(settings.scaleBarcodeEnabled) { mutableStateOf(settings.scaleBarcodeEnabled) }
+    var showAddScaleRuleDialog by remember { mutableStateOf(false) }
 
     val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
@@ -294,7 +308,10 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("بيانات المتجر والشعار", fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -327,7 +344,121 @@ fun SettingsScreen(
             }
 
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("إعدادات الباركود والواتساب والميزان الإلكتروني", fontWeight = FontWeight.Bold)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = barcodeSoundEnabled,
+                                onCheckedChange = { barcodeSoundEnabled = it },
+                                modifier = Modifier.testTag("settings_barcode_sound_checkbox")
+                            )
+                            Text("صوت تنبيه فوري عند مسح الباركود")
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = barcodeVibrationEnabled,
+                                onCheckedChange = { barcodeVibrationEnabled = it },
+                                modifier = Modifier.testTag("settings_barcode_vibrate_checkbox")
+                            )
+                            Text("اهتزاز خفيف عند نجاح المسح")
+                        }
+                        OutlinedTextField(
+                            value = defaultCountryCode,
+                            onValueChange = { defaultCountryCode = it },
+                            label = { Text("رمز الدولة الافتراضي لواتساب (مثال: +963)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_country_code_input")
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = scaleBarcodeEnabled,
+                                onCheckedChange = { scaleBarcodeEnabled = it },
+                                modifier = Modifier.testTag("settings_scale_barcode_checkbox")
+                            )
+                            Text("تفعيل قراءة باركود الميزان الإلكتروني")
+                        }
+                        Button(
+                            onClick = {
+                                viewModel.saveScannerAndWhatsAppSettings(
+                                    barcodeSoundEnabled = barcodeSoundEnabled,
+                                    barcodeVibrationEnabled = barcodeVibrationEnabled,
+                                    defaultCountryCode = defaultCountryCode,
+                                    scaleBarcodeEnabled = scaleBarcodeEnabled
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("save_scanner_whatsapp_button")
+                        ) { Text("حفظ إعدادات الماسح والواتساب") }
+
+                        if (scaleBarcodeEnabled) {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outline)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Default.Scale, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    Text("قواعد الميزان الإلكتروني (${scaleConfigs.size})", fontWeight = FontWeight.Bold)
+                                }
+                                TextButton(
+                                    onClick = { showAddScaleRuleDialog = true },
+                                    modifier = Modifier.testTag("add_scale_rule_button")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("إضافة قاعدة")
+                                }
+                            }
+                            if (scaleConfigs.isEmpty()) {
+                                Text(
+                                    "تُستخدم القواعد الافتراضية (بادئة 20 للوزن بالغرام، بادئة 21 للسعر الإجمالي) ما لم تضف قواعد مخصصة.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    scaleConfigs.forEach { cfg ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("${cfg.name} (بادئة: ${cfg.prefix})", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                                Text(
+                                                    "طول ${cfg.totalLength} • PLU [${cfg.itemCodeStart}+${cfg.itemCodeLength}] • ${cfg.valueType.labelAr} ÷ ${cfg.valueDivisor}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            IconButton(onClick = { viewModel.deleteScaleConfig(cfg.id) }) {
+                                                Icon(Icons.Default.Delete, contentDescription = "حذف القاعدة", tint = AlertRed)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("إعدادات الفاتورة والطباعة", fontWeight = FontWeight.Bold)
                         OutlinedTextField(value = headerNote, onValueChange = { headerNote = it }, label = { Text("ترويسة الفاتورة") }, modifier = Modifier.fillMaxWidth())
@@ -376,7 +507,10 @@ fun SettingsScreen(
             }
 
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("المظهر واللغة والتنبيهات", fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -413,7 +547,10 @@ fun SettingsScreen(
             }
 
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("بيانات تجريبية اختيارية", fontWeight = FontWeight.Bold)
                         Text("يمكنك إضافة 6 منتجات ودفعات صلاحية وزبائن وموردين للتجربة السريعة أو حذفها في أي وقت.", style = MaterialTheme.typography.bodySmall)
@@ -432,6 +569,79 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showAddScaleRuleDialog) {
+        var name by remember { mutableStateOf("ميزان إلكتروني مخصص") }
+        var prefix by remember { mutableStateOf("22") }
+        var totalLen by remember { mutableStateOf("13") }
+        var codeStart by remember { mutableStateOf("2") }
+        var codeLen by remember { mutableStateOf("5") }
+        var valStart by remember { mutableStateOf("7") }
+        var valLen by remember { mutableStateOf("5") }
+        var divisor by remember { mutableStateOf("1") }
+        var valueType by remember { mutableStateOf(ScaleValueType.WEIGHT_GRAMS) }
+
+        AlertDialog(
+            onDismissRequest = { showAddScaleRuleDialog = false },
+            title = { Text("إضافة قاعدة باركود ميزان", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم القاعدة") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("البادئة") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = totalLen, onValueChange = { totalLen = it }, label = { Text("الطول الكلي") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = codeStart, onValueChange = { codeStart = it }, label = { Text("بداية PLU") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = codeLen, onValueChange = { codeLen = it }, label = { Text("طول PLU") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = valStart, onValueChange = { valStart = it }, label = { Text("بداية القيمة") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = valLen, onValueChange = { valLen = it }, label = { Text("طول القيمة") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    OutlinedTextField(value = divisor, onValueChange = { divisor = it }, label = { Text("المقسوم عليه (مثال 1 للغرام، 100 للقروش)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ScaleValueType.entries.forEach { t ->
+                            FilterChip(
+                                selected = valueType == t,
+                                onClick = { valueType = t },
+                                label = { Text(t.labelAr) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val tLen = totalLen.toIntOrNull() ?: 13
+                    val cStart = codeStart.toIntOrNull() ?: 2
+                    val cLen = codeLen.toIntOrNull() ?: 5
+                    val vStart = valStart.toIntOrNull() ?: 7
+                    val vLen = valLen.toIntOrNull() ?: 5
+                    val div = (divisor.toIntOrNull() ?: 1).coerceAtLeast(1)
+                    if (name.isNotBlank() && prefix.isNotBlank()) {
+                        viewModel.saveScaleConfig(
+                            ScaleBarcodeConfigEntity(
+                                id = newUuid(),
+                                name = name.trim(),
+                                prefix = prefix.trim(),
+                                totalLength = tLen,
+                                itemCodeStart = cStart,
+                                itemCodeLength = cLen,
+                                valueType = valueType,
+                                valueStart = vStart,
+                                valueLength = vLen,
+                                valueDivisor = div,
+                                isActive = true
+                            )
+                        )
+                        showAddScaleRuleDialog = false
+                    }
+                }) { Text("حفظ القاعدة") }
+            },
+            dismissButton = { TextButton(onClick = { showAddScaleRuleDialog = false }) { Text("إلغاء") } }
+        )
     }
 }
 

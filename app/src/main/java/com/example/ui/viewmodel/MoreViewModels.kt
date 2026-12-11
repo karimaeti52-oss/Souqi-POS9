@@ -7,21 +7,26 @@ import com.example.core.datastore.PrinterPaperFormat
 import com.example.core.datastore.SettingsDataStore
 import com.example.core.datastore.StoreSettings
 import com.example.core.datastore.ThemeMode
+import com.example.core.licensing.ActivationResult
+import com.example.core.licensing.LicenseManager
+import com.example.core.licensing.LicenseSnapshot
 import com.example.core.sync.SyncAdapter
-import com.example.core.sync.newUuid
 import com.example.core.util.FormatUtils
 import com.example.data.local.dao.CatalogDao
 import com.example.data.local.entities.CashMovementEntity
 import com.example.data.local.entities.CashMovementType
 import com.example.data.local.entities.CashShiftEntity
 import com.example.data.local.entities.CurrencyEntity
+import com.example.data.local.entities.LocalLicenseStateEntity
 import com.example.data.local.entities.SaleInvoiceEntity
 import com.example.data.local.entities.SaleInvoiceItemEntity
+import com.example.data.local.entities.ScaleBarcodeConfigEntity
 import com.example.domain.model.BackupValidationResult
 import com.example.domain.model.BusinessReport
 import com.example.domain.repository.BackupRepository
 import com.example.domain.repository.CashAndReportRepository
 import com.example.domain.repository.CurrencyRepository
+import com.example.domain.repository.InventoryRepository
 import com.example.domain.repository.PosRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -143,7 +148,10 @@ class SettingsBackupViewModel(
     private val currencyRepository: CurrencyRepository,
     private val backupRepository: BackupRepository,
     val syncAdapter: SyncAdapter,
-    catalogDao: CatalogDao
+    catalogDao: CatalogDao,
+    private val inventoryRepository: InventoryRepository? = null,
+    private val licenseManager: LicenseManager? = null,
+    posRepository: PosRepository? = null
 ) : ViewModel() {
 
     val settings: StateFlow<StoreSettings> = settingsDataStore.settingsFlow
@@ -154,6 +162,21 @@ class SettingsBackupViewModel(
 
     val pendingSyncCount: StateFlow<Int> = catalogDao.observePendingChangeCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val scaleConfigs: StateFlow<List<ScaleBarcodeConfigEntity>> =
+        (inventoryRepository?.observeScaleConfigs() ?: kotlinx.coroutines.flow.flowOf(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val localLicenseState: StateFlow<LocalLicenseStateEntity?> =
+        (posRepository?.observeLocalLicenseState() ?: kotlinx.coroutines.flow.flowOf(null))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val licenseSnapshot: StateFlow<LicenseSnapshot?> =
+        (licenseManager?.observeLicense() ?: kotlinx.coroutines.flow.flowOf(null))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _activationResult = MutableStateFlow<ActivationResult?>(null)
+    val activationResult: StateFlow<ActivationResult?> = _activationResult.asStateFlow()
 
     private val _backupStatusMessage = MutableStateFlow<String?>(null)
     val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
@@ -166,6 +189,10 @@ class SettingsBackupViewModel(
 
     fun clearMessage() {
         _backupStatusMessage.value = null
+    }
+
+    fun clearActivationResult() {
+        _activationResult.value = null
     }
 
     fun saveStoreProfile(
@@ -209,6 +236,46 @@ class SettingsBackupViewModel(
                 lowStockAlertEnabled, expiryAlertDays, languageCode, themeMode
             )
             _backupStatusMessage.value = "تم تحديث المظهر والتنبيهات"
+        }
+    }
+
+    fun saveScannerAndWhatsAppSettings(
+        barcodeSoundEnabled: Boolean,
+        barcodeVibrationEnabled: Boolean,
+        defaultCountryCode: String,
+        scaleBarcodeEnabled: Boolean
+    ) {
+        viewModelScope.launch {
+            settingsDataStore.updateScannerAndWhatsAppSettings(
+                barcodeSoundEnabled = barcodeSoundEnabled,
+                barcodeVibrationEnabled = barcodeVibrationEnabled,
+                defaultCountryCode = defaultCountryCode,
+                scaleBarcodeEnabled = scaleBarcodeEnabled
+            )
+            _backupStatusMessage.value = "تم حفظ إعدادات الماسح والواتساب"
+        }
+    }
+
+    fun saveScaleConfig(config: ScaleBarcodeConfigEntity) {
+        viewModelScope.launch {
+            inventoryRepository?.saveScaleConfig(config)
+                ?.onSuccess { _backupStatusMessage.value = "تم حفظ قاعدة الميزان الإلكتروني" }
+                ?.onFailure { _backupStatusMessage.value = it.message }
+        }
+    }
+
+    fun deleteScaleConfig(id: String) {
+        viewModelScope.launch {
+            inventoryRepository?.deleteScaleConfig(id)
+            _backupStatusMessage.value = "تم حذف قاعدة الميزان"
+        }
+    }
+
+    fun submitActivationCode(code: String) {
+        val mgr = licenseManager ?: return
+        viewModelScope.launch {
+            val result = mgr.submitActivationCode(settings.value.storeName, code)
+            _activationResult.value = result
         }
     }
 

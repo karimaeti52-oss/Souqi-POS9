@@ -23,26 +23,24 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PointOfSale
-import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -68,7 +66,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,27 +78,28 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.core.datastore.PrinterConnectionType
 import com.example.core.printing.InvoicePrintAdapter
-import com.example.core.printing.PdfInvoiceGenerator
 import com.example.core.util.BarcodeScannerDialog
+import com.example.core.util.FinancialMath
 import com.example.core.util.FormatUtils
 import com.example.core.util.hardwareBarcodeScanner
+import com.example.data.local.entities.CategoryEntity
 import com.example.data.local.entities.CurrencyEntity
 import com.example.data.local.entities.CustomerEntity
 import com.example.data.local.entities.PaymentMethod
+import com.example.data.local.entities.PriceMode
 import com.example.data.local.entities.ProductEntity
 import com.example.data.local.entities.ProductUnitConversionEntity
+import com.example.data.local.entities.UnitEntity
 import com.example.domain.model.CartItemDraft
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.SendInvoiceWhatsAppDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AlertRed
 import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.WarningAmber
 import com.example.ui.viewmodel.PosUiState
 import com.example.ui.viewmodel.PosViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,6 +111,7 @@ fun PosScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val filteredProducts by viewModel.filteredProducts.collectAsStateWithLifecycle()
+    val quickAccessProducts by viewModel.quickAccessProducts.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val units by viewModel.units.collectAsStateWithLifecycle()
     val conversions by viewModel.conversions.collectAsStateWithLifecycle()
@@ -121,11 +120,11 @@ fun PosScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     var showScannerDialog by remember { mutableStateOf(false) }
     var showCustomerPicker by remember { mutableStateOf(false) }
     var compactTabIndex by remember { mutableIntStateOf(0) }
+    var editingWeightLine by remember { mutableStateOf<CartItemDraft?>(null) }
 
     LaunchedEffect(uiState.feedbackMessage, uiState.errorMessage) {
         val msg = uiState.errorMessage ?: uiState.feedbackMessage
@@ -155,13 +154,15 @@ fun PosScreen(
                 ProductPickerPane(
                     uiState = uiState,
                     products = filteredProducts,
+                    quickAccessProducts = quickAccessProducts,
                     categories = categories,
                     units = units,
                     onSearchChange = viewModel::updateSearchQuery,
                     onSearchSubmit = { viewModel.onBarcodeScanned(uiState.searchQuery) },
                     onOpenCamera = { showScannerDialog = true },
                     onSelectCategory = viewModel::selectCategory,
-                    onAddProduct = { viewModel.addProductToCart(it) },
+                    onTogglePriceMode = viewModel::setPriceMode,
+                    onAddProduct = { viewModel.onProductTapped(it) },
                     modifier = Modifier
                         .weight(1.15f)
                         .fillMaxHeight()
@@ -172,6 +173,7 @@ fun PosScreen(
                     units = units,
                     currencies = currencies,
                     onQtyChange = viewModel::updateCartItemQuantity,
+                    onEditWeight = { editingWeightLine = it },
                     onUnitChange = viewModel::changeCartItemUnit,
                     onItemDiscountChange = viewModel::updateCartItemDiscount,
                     onRemoveItem = viewModel::removeCartItem,
@@ -190,7 +192,10 @@ fun PosScreen(
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
-                PrimaryTabRow(selectedTabIndex = compactTabIndex) {
+                PrimaryTabRow(
+                    selectedTabIndex = compactTabIndex,
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
                     Tab(
                         selected = compactTabIndex == 0,
                         onClick = { compactTabIndex = 0 },
@@ -225,13 +230,15 @@ fun PosScreen(
                         ProductPickerPane(
                             uiState = uiState,
                             products = filteredProducts,
+                            quickAccessProducts = quickAccessProducts,
                             categories = categories,
                             units = units,
                             onSearchChange = viewModel::updateSearchQuery,
                             onSearchSubmit = { viewModel.onBarcodeScanned(uiState.searchQuery) },
                             onOpenCamera = { showScannerDialog = true },
                             onSelectCategory = viewModel::selectCategory,
-                            onAddProduct = { viewModel.addProductToCart(it) },
+                            onTogglePriceMode = viewModel::setPriceMode,
+                            onAddProduct = { viewModel.onProductTapped(it) },
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -241,6 +248,7 @@ fun PosScreen(
                             units = units,
                             currencies = currencies,
                             onQtyChange = viewModel::updateCartItemQuantity,
+                            onEditWeight = { editingWeightLine = it },
                             onUnitChange = viewModel::changeCartItemUnit,
                             onItemDiscountChange = viewModel::updateCartItemDiscount,
                             onRemoveItem = viewModel::removeCartItem,
@@ -257,11 +265,10 @@ fun PosScreen(
                     }
                 }
 
-                // Persistent Cashier Bar in Products Tab for instant checkout jump
                 if (compactTabIndex == 0 && uiState.cart.isNotEmpty()) {
                     Surface(
                         color = MaterialTheme.colorScheme.primary,
-                        tonalElevation = 6.dp
+                        tonalElevation = 4.dp
                     ) {
                         Row(
                             modifier = Modifier
@@ -274,7 +281,7 @@ fun PosScreen(
                             Column {
                                 Text(
                                     text = "${uiState.cart.size} أصناف في الفاتورة",
-                                    color = Color.White.copy(alpha = 0.85f),
+                                    color = Color.White.copy(alpha = 0.88f),
                                     style = MaterialTheme.typography.labelSmall
                                 )
                                 Text(
@@ -303,8 +310,8 @@ fun PosScreen(
 
     if (showScannerDialog) {
         BarcodeScannerDialog(
+            allowContinuousMode = true,
             onBarcodeDetected = { code ->
-                showScannerDialog = false
                 viewModel.onBarcodeScanned(code)
             },
             onDismiss = { showScannerDialog = false }
@@ -323,91 +330,47 @@ fun PosScreen(
         )
     }
 
-    uiState.completedSale?.let { completed ->
-        val invoice = completed.invoice
-        val items = completed.items
-        val rate = if (invoice.exchangeRateAtSale > 0) invoice.exchangeRateAtSale else 1.0
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissCompletedSaleDialog() },
-            icon = {
-                Icon(
-                    Icons.Default.CheckCircle,
-                    contentDescription = null,
-                    tint = EmeraldSuccess,
-                    modifier = Modifier.size(44.dp)
-                )
-            },
-            title = {
-                Text(
-                    "تم إتمام الفاتورة #${invoice.invoiceNumber}",
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("الإجمالي: ${FormatUtils.formatMoney(invoice.totalAmount / rate, invoice.currencyCode)}")
-                    Text("المدفوع: ${FormatUtils.formatMoney(invoice.paidAmount / rate, invoice.currencyCode)}")
-                    if (invoice.changeReturned > 0) {
-                        Text(
-                            "الباقي للزبون: ${FormatUtils.formatMoney(invoice.changeReturned / rate, invoice.currencyCode)}",
-                            color = EmeraldSuccess,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    if (invoice.remainingDebt > 0) {
-                        Text(
-                            "المتبقي على الزبون: ${FormatUtils.formatMoney(invoice.remainingDebt / rate, invoice.currencyCode)}",
-                            color = AlertRed,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { viewModel.dismissCompletedSaleDialog() },
-                    modifier = Modifier.testTag("pos_new_invoice_after_sale_button")
-                ) {
-                    Text("فاتورة جديدة")
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                val adapter = if (settings.printerConnectionType == PrinterConnectionType.BLUETOOTH) {
-                                    bluetoothPrintAdapter
-                                } else {
-                                    systemPrintAdapter
-                                }
-                                adapter.printInvoice(context, invoice, items, settings)
-                                    .onFailure {
-                                        Toast.makeText(context, it.message ?: "تعذر الطباعة", Toast.LENGTH_SHORT).show()
-                                    }
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("طباعة")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                val file = withContext(Dispatchers.IO) {
-                                    PdfInvoiceGenerator.generatePdf(context, invoice, items, settings)
-                                }
-                                PdfInvoiceGenerator.sharePdf(context, file)
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("PDF")
-                    }
-                }
+    uiState.pendingWeightedProduct?.let { product ->
+        val unitPrice = viewModel.resolveUnitPrice(product, null, uiState.priceMode)
+        WeightedProductInputDialog(
+            product = product,
+            pricePerKgOrLiter = unitPrice,
+            currencySymbol = uiState.selectedCurrency?.symbol ?: "ل.س",
+            rate = uiState.rate,
+            initialGrams = 500L,
+            onDismiss = viewModel::dismissWeightEntry,
+            onConfirm = { grams ->
+                viewModel.confirmWeightEntry(product, grams)
             }
+        )
+    }
+
+    editingWeightLine?.let { line ->
+        WeightedProductInputDialog(
+            product = line.product,
+            pricePerKgOrLiter = line.unitPrice,
+            currencySymbol = uiState.selectedCurrency?.symbol ?: "ل.س",
+            rate = uiState.rate,
+            initialGrams = line.weightGrams.takeIf { it > 0L } ?: 500L,
+            onDismiss = { editingWeightLine = null },
+            onConfirm = { grams ->
+                viewModel.updateCartItemWeightGrams(line.lineId, grams)
+                editingWeightLine = null
+            }
+        )
+    }
+
+    uiState.completedSale?.let { completed ->
+        val customerPhone = customers.firstOrNull { it.id == completed.invoice.customerId }?.phone.orEmpty()
+        SendInvoiceWhatsAppDialog(
+            invoice = completed.invoice,
+            items = completed.items,
+            initialPhone = customerPhone,
+            settings = settings,
+            systemPrintAdapter = systemPrintAdapter,
+            bluetoothPrintAdapter = bluetoothPrintAdapter,
+            primaryDismissLabel = "فاتورة جديدة",
+            onDismiss = { viewModel.dismissCompletedSaleDialog() }
         )
     }
 }
@@ -416,19 +379,21 @@ fun PosScreen(
 private fun ProductPickerPane(
     uiState: PosUiState,
     products: List<ProductEntity>,
-    categories: List<com.example.data.local.entities.CategoryEntity>,
-    units: List<com.example.data.local.entities.UnitEntity>,
+    quickAccessProducts: List<ProductEntity>,
+    categories: List<CategoryEntity>,
+    units: List<UnitEntity>,
     onSearchChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
     onOpenCamera: () -> Unit,
     onSelectCategory: (String?) -> Unit,
+    onTogglePriceMode: (PriceMode) -> Unit,
     onAddProduct: (ProductEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val rate = uiState.rate
     val symbol = uiState.selectedCurrency?.symbol ?: "ل.س"
 
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -465,32 +430,92 @@ private fun ProductPickerPane(
             }
         }
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                FilterChip(
-                    selected = uiState.selectedCategoryId == null,
-                    onClick = { onSelectCategory(null) },
-                    label = { Text("الكل") }
-                )
+        // Price Mode (Retail / Wholesale) + Categories
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = uiState.priceMode == PriceMode.RETAIL,
+                onClick = { onTogglePriceMode(PriceMode.RETAIL) },
+                label = { Text("تجزئة") },
+                modifier = Modifier.testTag("pos_retail_mode_chip")
+            )
+            FilterChip(
+                selected = uiState.priceMode == PriceMode.WHOLESALE,
+                onClick = { onTogglePriceMode(PriceMode.WHOLESALE) },
+                label = { Text("جملة") },
+                modifier = Modifier.testTag("pos_wholesale_mode_chip")
+            )
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = uiState.selectedCategoryId == null,
+                        onClick = { onSelectCategory(null) },
+                        label = { Text("الكل") }
+                    )
+                }
+                items(categories, key = { it.id }) { cat ->
+                    FilterChip(
+                        selected = uiState.selectedCategoryId == cat.id,
+                        onClick = { onSelectCategory(cat.id) },
+                        label = { Text(cat.name) }
+                    )
+                }
             }
-            items(categories, key = { it.id }) { cat ->
-                FilterChip(
-                    selected = uiState.selectedCategoryId == cat.id,
-                    onClick = { onSelectCategory(cat.id) },
-                    label = { Text(cat.name) }
-                )
+        }
+
+        // Quick-Access POS Strip
+        if (quickAccessProducts.isNotEmpty() && uiState.searchQuery.isBlank()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(quickAccessProducts, key = { "quick-${it.id}" }) { quick ->
+                    val displayPrice = if (uiState.priceMode == PriceMode.WHOLESALE && quick.wholesalePrice > 0) {
+                        quick.wholesalePrice
+                    } else quick.salePrice
+                    Card(
+                        onClick = { onAddProduct(quick) },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.testTag("pos_quick_product_${quick.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (quick.isWeighted) Icons.Default.Scale else Icons.Default.Bolt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(quick.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                FormatUtils.formatMoney(displayPrice / rate, symbol),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
         }
 
         if (products.isEmpty()) {
             Card(
                 modifier = Modifier.fillMaxSize(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 EmptyStatePanel(
                     icon = Icons.Default.PointOfSale,
                     title = "لا توجد منتجات مطابقة",
-                    subtitle = "أضف منتجاتك من تبويب المخزون أو من البيانات التجريبية في الإعدادات."
+                    subtitle = "أضف منتجاتك من تبويب المخزون أو استوردها من ملف Excel."
                 )
             }
         } else {
@@ -504,13 +529,19 @@ private fun ProductPickerPane(
                 items(products, key = { it.id }) { product ->
                     val unitName = units.firstOrNull { it.id == product.baseUnitId }?.symbol ?: "قطعة"
                     val lowStock = product.currentStock <= product.minStockAlert
+                    val displayPrice = if (uiState.priceMode == PriceMode.WHOLESALE && product.wholesalePrice > 0.0) {
+                        product.wholesalePrice
+                    } else {
+                        product.salePrice
+                    }
+
                     Card(
                         onClick = { onAddProduct(product) },
                         modifier = Modifier.testTag("pos_product_card_${product.id}"),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(
                             1.dp,
-                            if (lowStock) AlertRed.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                            if (lowStock) AlertRed.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline
                         ),
                         shape = MaterialTheme.shapes.medium
                     ) {
@@ -520,29 +551,39 @@ private fun ProductPickerPane(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = product.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = FormatUtils.formatMoney(product.salePrice / rate, symbol),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                StatusPill(
-                                    text = "${FormatUtils.formatQty(product.currentStock)} $unitName",
-                                    color = if (lowStock) AlertRed else EmeraldSuccess
+                                Text(
+                                    text = product.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                if (product.isWeighted) {
+                                    Icon(
+                                        Icons.Default.Scale,
+                                        contentDescription = "منتج بالوزن",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
+                            Text(
+                                text = FormatUtils.formatMoney(displayPrice / rate, symbol) +
+                                    if (product.isWeighted) " / $unitName" else "",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            StatusPill(
+                                text = "${FormatUtils.formatQty(product.currentStock)} $unitName",
+                                color = if (lowStock) AlertRed else EmeraldSuccess
+                            )
                         }
                     }
                 }
@@ -555,9 +596,10 @@ private fun ProductPickerPane(
 private fun CartCheckoutPane(
     uiState: PosUiState,
     conversions: List<ProductUnitConversionEntity>,
-    units: List<com.example.data.local.entities.UnitEntity>,
+    units: List<UnitEntity>,
     currencies: List<CurrencyEntity>,
     onQtyChange: (String, Double) -> Unit,
+    onEditWeight: (CartItemDraft) -> Unit,
     onUnitChange: (String, String, String, Double, Double) -> Unit,
     onItemDiscountChange: (String, Double) -> Unit,
     onRemoveItem: (String) -> Unit,
@@ -578,7 +620,7 @@ private fun CartCheckoutPane(
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shape = MaterialTheme.shapes.medium
     ) {
         Column(
@@ -587,7 +629,6 @@ private fun CartCheckoutPane(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Top controls: Customer + Currency + New Invoice
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -647,7 +688,6 @@ private fun CartCheckoutPane(
 
             HorizontalDivider()
 
-            // Cart items
             if (uiState.cart.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -676,6 +716,7 @@ private fun CartCheckoutPane(
                             rate = rate,
                             symbol = symbol,
                             onQtyChange = { onQtyChange(item.lineId, it) },
+                            onEditWeight = { onEditWeight(item) },
                             onUnitChange = { uId, uName, factor, price ->
                                 onUnitChange(item.lineId, uId, uName, factor, price)
                             },
@@ -688,7 +729,6 @@ private fun CartCheckoutPane(
 
             HorizontalDivider()
 
-            // Invoice Discount & Payment Section
             var discountText by remember(uiState.activeInvoiceId) {
                 mutableStateOf(if (uiState.invoiceDiscount > 0) FormatUtils.formatQty(uiState.invoiceDiscount / rate) else "")
             }
@@ -720,7 +760,6 @@ private fun CartCheckoutPane(
                 }
             }
 
-            // Payment methods
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -794,7 +833,7 @@ private fun CartCheckoutPane(
                 enabled = uiState.cart.isNotEmpty() && !uiState.isSubmitting,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(52.dp)
                     .testTag("pos_complete_sale_button"),
                 shape = MaterialTheme.shapes.medium
             ) {
@@ -818,6 +857,7 @@ private fun CartLineCard(
     rate: Double,
     symbol: String,
     onQtyChange: (Double) -> Unit,
+    onEditWeight: () -> Unit,
     onUnitChange: (String, String, Double, Double) -> Unit,
     onDiscountChange: (Double) -> Unit,
     onRemove: () -> Unit
@@ -826,8 +866,9 @@ private fun CartLineCard(
     var showDiscountDialog by remember { mutableStateOf(false) }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        shape = MaterialTheme.shapes.small
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(
             modifier = Modifier
@@ -840,14 +881,22 @@ private fun CartLineCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = item.product.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                Row(
                     modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = item.product.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (item.priceMode == PriceMode.WHOLESALE) {
+                        StatusPill(text = "جملة", color = WarningAmber)
+                    }
+                }
                 IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Default.Close, contentDescription = "حذف الصنف", tint = AlertRed, modifier = Modifier.size(18.dp))
                 }
@@ -858,50 +907,64 @@ private fun CartLineCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Unit selector
-                Box {
-                    TextButton(onClick = { if (conversions.isNotEmpty()) showUnitMenu = true }) {
-                        Text("${item.unitName} (${FormatUtils.formatMoney(item.unitPrice / rate, symbol)})")
-                    }
-                    DropdownMenu(expanded = showUnitMenu, onDismissRequest = { showUnitMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("$baseUnitName (1x)") },
-                            onClick = {
-                                onUnitChange(item.product.baseUnitId, baseUnitName, 1.0, item.product.salePrice)
-                                showUnitMenu = false
-                            }
+                if (item.isWeighted) {
+                    OutlinedButton(
+                        onClick = onEditWeight,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(Icons.Default.Scale, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${FormatUtils.formatWeightDisplay(item.weightGrams, item.product.baseUnitId == "unit-liter")} × ${FormatUtils.formatMoney(item.unitPrice / rate, symbol)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
                         )
-                        conversions.forEach { conv ->
+                    }
+                } else {
+                    Box {
+                        TextButton(onClick = { if (conversions.isNotEmpty()) showUnitMenu = true }) {
+                            Text("${item.unitName} (${FormatUtils.formatMoney(item.unitPrice / rate, symbol)})")
+                        }
+                        DropdownMenu(expanded = showUnitMenu, onDismissRequest = { showUnitMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text("${conv.unitName} (${FormatUtils.formatQty(conv.factorToBase)}x)") },
+                                text = { Text("$baseUnitName (1x)") },
                                 onClick = {
-                                    onUnitChange(conv.unitId, conv.unitName, conv.factorToBase, conv.salePrice)
+                                    onUnitChange(item.product.baseUnitId, baseUnitName, 1.0, item.product.salePrice)
                                     showUnitMenu = false
                                 }
                             )
+                            conversions.forEach { conv ->
+                                DropdownMenuItem(
+                                    text = { Text("${conv.unitName} (${FormatUtils.formatQty(conv.factorToBase)}x)") },
+                                    onClick = {
+                                        onUnitChange(conv.unitId, conv.unitName, conv.factorToBase, conv.salePrice)
+                                        showUnitMenu = false
+                                    }
+                                )
+                            }
                         }
                     }
-                }
 
-                // Quantity controls
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { onQtyChange(item.quantity - 1.0) },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(Icons.Default.Remove, contentDescription = "إنقاص")
-                    }
-                    Text(
-                        text = FormatUtils.formatQty(item.quantity),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                    IconButton(
-                        onClick = { onQtyChange(item.quantity + 1.0) },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "زيادة")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { onQtyChange(item.quantity - 1.0) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = "إنقاص")
+                        }
+                        Text(
+                            text = FormatUtils.formatQty(item.quantity),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
+                        IconButton(
+                            onClick = { onQtyChange(item.quantity + 1.0) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "زيادة")
+                        }
                     }
                 }
             }
@@ -911,11 +974,19 @@ private fun CartLineCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { showDiscountDialog = true }) {
-                    Text(
-                        if (item.itemDiscount > 0) "خصم: ${FormatUtils.formatMoney(item.itemDiscount / rate, symbol)}"
-                        else "+ خصم صنف"
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TextButton(onClick = { showDiscountDialog = true }) {
+                        Text(
+                            if (item.itemDiscount > 0) "خصم: ${FormatUtils.formatMoney(item.itemDiscount / rate, symbol)}"
+                            else "+ خصم صنف"
+                        )
+                    }
+                    if (item.promotionDiscount > 0) {
+                        StatusPill(text = "عرض", color = EmeraldSuccess)
+                    }
                 }
                 Text(
                     text = FormatUtils.formatMoney(item.lineTotal / rate, symbol),
@@ -955,6 +1026,136 @@ private fun CartLineCard(
 }
 
 @Composable
+private fun WeightedProductInputDialog(
+    product: ProductEntity,
+    pricePerKgOrLiter: Double,
+    currencySymbol: String,
+    rate: Double,
+    initialGrams: Long = 500L,
+    onDismiss: () -> Unit,
+    onConfirm: (grams: Long) -> Unit
+) {
+    val isLiquid = product.baseUnitId == "unit-liter"
+    val bigLabel = if (isLiquid) "لتر" else "كغ"
+    val smallLabel = if (isLiquid) "مل" else "غرام"
+
+    var useBigUnit by remember { mutableStateOf(false) }
+    var inputText by remember { mutableStateOf(initialGrams.toString()) }
+
+    val parsedGrams: Long = remember(inputText, useBigUnit) {
+        val v = inputText.toDoubleOrNull() ?: 0.0
+        if (useBigUnit) FinancialMath.kgToGrams(v) else kotlin.math.round(v).toLong().coerceAtLeast(0L)
+    }
+    val liveTotalBase = remember(parsedGrams, pricePerKgOrLiter) {
+        FinancialMath.calculateWeightedTotalDouble(pricePerKgOrLiter, parsedGrams)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Scale, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("${product.name} — تحديد الوزن", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "سعر $bigLabel: ${FormatUtils.formatMoney(pricePerKgOrLiter / rate, currencySymbol)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !useBigUnit,
+                        onClick = {
+                            if (useBigUnit) {
+                                inputText = parsedGrams.toString()
+                                useBigUnit = false
+                            }
+                        },
+                        label = { Text("بالـ $smallLabel") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = useBigUnit,
+                        onClick = {
+                            if (!useBigUnit) {
+                                inputText = FormatUtils.formatRawNumber(FinancialMath.gramsToKg(parsedGrams))
+                                useBigUnit = true
+                            }
+                        },
+                        label = { Text("بالـ $bigLabel") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    label = { Text(if (useBigUnit) "الكمية ($bigLabel)" else "الوزن ($smallLabel)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("weighted_amount_input")
+                )
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val presets = listOf(100L, 250L, 500L, 750L, 1000L, 2000L)
+                    items(presets) { g ->
+                        FilterChip(
+                            selected = parsedGrams == g,
+                            onClick = {
+                                inputText = if (useBigUnit) {
+                                    FormatUtils.formatRawNumber(FinancialMath.gramsToKg(g))
+                                } else {
+                                    g.toString()
+                                }
+                            },
+                            label = { Text(FormatUtils.formatWeightDisplay(g, isLiquid)) }
+                        )
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "السعر = ${FormatUtils.formatRawNumber(pricePerKgOrLiter / rate)} × $parsedGrams ÷ 1000",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "الإجمالي: ${FormatUtils.formatMoney(liveTotalBase / rate, currencySymbol)}",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = parsedGrams > 0L,
+                onClick = { onConfirm(parsedGrams) },
+                modifier = Modifier.testTag("confirm_weight_button")
+            ) {
+                Text("إضافة للسلة")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        }
+    )
+}
+
+@Composable
 private fun CustomerPickerDialog(
     customers: List<CustomerEntity>,
     selectedCustomer: CustomerEntity?,
@@ -974,7 +1175,7 @@ private fun CustomerPickerDialog(
                         onClick = { onSelect(null) },
                         colors = CardDefaults.cardColors(
                             containerColor = if (selectedCustomer == null) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                            else MaterialTheme.colorScheme.surfaceVariant
                         )
                     ) {
                         Text(
@@ -989,7 +1190,7 @@ private fun CustomerPickerDialog(
                         onClick = { onSelect(cust) },
                         colors = CardDefaults.cardColors(
                             containerColor = if (selectedCustomer?.id == cust.id) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                            else MaterialTheme.colorScheme.surfaceVariant
                         )
                     ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {

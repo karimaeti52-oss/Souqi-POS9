@@ -16,12 +16,18 @@ class SouqiViewModelFactory(private val container: AppContainer) : ViewModelProv
                     inventoryRepository = container.inventoryRepository,
                     partnerRepository = container.partnerRepository,
                     currencyRepository = container.currencyRepository,
-                    settingsDataStore = container.settingsDataStore
+                    settingsDataStore = container.settingsDataStore,
+                    barcodeFeedbackManager = container.barcodeFeedbackManager
                 ) as T
             modelClass.isAssignableFrom(InventoryViewModel::class.java) ->
                 InventoryViewModel(container.inventoryRepository) as T
             modelClass.isAssignableFrom(PartnersViewModel::class.java) ->
-                PartnersViewModel(container.partnerRepository, container.inventoryRepository, container.currencyRepository) as T
+                PartnersViewModel(
+                    partnerRepository = container.partnerRepository,
+                    inventoryRepository = container.inventoryRepository,
+                    currencyRepository = container.currencyRepository,
+                    settingsDataStore = container.settingsDataStore
+                ) as T
             modelClass.isAssignableFrom(CashReportViewModel::class.java) ->
                 CashReportViewModel(container.cashAndReportRepository, container.posRepository, container.currencyRepository) as T
             modelClass.isAssignableFrom(SettingsBackupViewModel::class.java) ->
@@ -30,7 +36,10 @@ class SouqiViewModelFactory(private val container: AppContainer) : ViewModelProv
                     currencyRepository = container.currencyRepository,
                     backupRepository = container.backupRepository,
                     syncAdapter = container.syncAdapter,
-                    catalogDao = container.database.catalogDao()
+                    catalogDao = container.database.catalogDao(),
+                    inventoryRepository = container.inventoryRepository,
+                    licenseManager = container.licenseManager,
+                    posRepository = container.posRepository
                 ) as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }

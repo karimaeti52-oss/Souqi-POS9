@@ -21,8 +21,10 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CurrencyExchange
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -52,24 +54,28 @@ private data class MoreMenuItem(
 @Composable
 fun MoreHubScreen(
     settingsViewModel: SettingsBackupViewModel,
+    onOpenDebtLedger: () -> Unit,
     onOpenCashDrawer: () -> Unit,
     onOpenInvoices: () -> Unit,
     onOpenReports: () -> Unit,
     onOpenCurrencies: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenLicense: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val pendingChanges by settingsViewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
 
     val menuItems = listOf(
+        MoreMenuItem("دفتر الديون المستقل", "الذمم المالية، الدفعات، كشف الحساب، التعديل وسجل التدقيق", Icons.Default.MenuBook, "more_debt_ledger", onOpenDebtLedger),
         MoreMenuItem("الصندوق والورديات والمصاريف", "فتح وإغلاق الوردية، العجز والزيادة، المصروفات", Icons.Default.AccountBalanceWallet, "more_cash_drawer", onOpenCashDrawer),
-        MoreMenuItem("سجل الفواتير والمرتجعات", "عرض الفواتير السابقة، إعادة الطباعة والمرتجعات", Icons.AutoMirrored.Filled.ReceiptLong, "more_invoices", onOpenInvoices),
+        MoreMenuItem("سجل الفواتير والمرتجعات", "عرض الفواتير السابقة، إرسال واتساب، الطباعة والمرتجعات", Icons.AutoMirrored.Filled.ReceiptLong, "more_invoices", onOpenInvoices),
         MoreMenuItem("التقارير والأرباح", "المبيعات، تكلفة البضاعة، صافي الربح، الأكثر مبيعاً", Icons.Default.Analytics, "more_reports", onOpenReports),
         MoreMenuItem("العملات وأسعار الصرف", "الليرة السورية، الدولار، عملات مخصصة", Icons.Default.CurrencyExchange, "more_currencies", onOpenCurrencies),
         MoreMenuItem("النسخ الاحتياطي والاستعادة", "تصدير واستيراد نسخة محلية محققة بالبصمة", Icons.Default.Backup, "more_backup", onOpenBackup),
-        MoreMenuItem("الإعدادات والطباعة", "بيانات المتجر، الطابعة 58/80/A4، المظهر واللغة", Icons.Default.Settings, "more_settings", onOpenSettings)
+        MoreMenuItem("الإعدادات والطباعة والماسح", "بيانات المتجر، صوت الباركود، الميزان الإلكتروني، واتساب", Icons.Default.Settings, "more_settings", onOpenSettings),
+        MoreMenuItem("الترخيص والاشتراك", "كل الميزات متاحة بالكامل — خطط التفعيل المستقبلية", Icons.Default.VerifiedUser, "more_license", onOpenLicense)
     )
 
     LazyColumn(
@@ -92,7 +98,7 @@ fun MoreHubScreen(
                 onClick = item.onClick,
                 modifier = Modifier.testTag(item.testTag),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Row(
                     modifier = Modifier

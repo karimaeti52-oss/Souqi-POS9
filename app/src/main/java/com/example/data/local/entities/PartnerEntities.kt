@@ -52,7 +52,14 @@ data class CustomerTransactionEntity(
     val referenceId: String? = null,
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val deviceId: String = "local"
+    val deviceId: String = "local",
+    // v2 Pro Debt Ledger fields
+    val paidAmount: Double = 0.0,
+    val remainingAmount: Double = 0.0,
+    val itemsSummary: String = "",
+    val updatedAt: Long = System.currentTimeMillis(),
+    val isEdited: Boolean = false,
+    val isVoided: Boolean = false
 )
 
 @Entity(

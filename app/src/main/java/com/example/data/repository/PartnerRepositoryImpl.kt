@@ -3,16 +3,20 @@ package com.example.data.repository
 import androidx.room.withTransaction
 import com.example.core.datastore.SettingsDataStore
 import com.example.core.sync.newUuid
+import com.example.core.util.FinancialMath
 import com.example.data.local.SouqiDatabase
 import com.example.data.local.entities.CashMovementEntity
 import com.example.data.local.entities.CashMovementType
 import com.example.data.local.entities.CustomerEntity
 import com.example.data.local.entities.CustomerTransactionEntity
 import com.example.data.local.entities.CustomerTransactionType
+import com.example.data.local.entities.DebtAuditAction
+import com.example.data.local.entities.DebtAuditLogEntity
 import com.example.data.local.entities.InvoiceStatus
 import com.example.data.local.entities.ProductBatchEntity
 import com.example.data.local.entities.PurchaseInvoiceEntity
 import com.example.data.local.entities.PurchaseInvoiceItemEntity
+import com.example.data.local.entities.PurchasePriceHistoryEntity
 import com.example.data.local.entities.SaleInvoiceEntity
 import com.example.data.local.entities.StockMovementEntity
 import com.example.data.local.entities.StockMovementType
@@ -22,6 +26,7 @@ import com.example.data.local.entities.SupplierTransactionType
 import com.example.domain.model.PurchaseCheckoutRequest
 import com.example.domain.repository.PartnerRepository
 import kotlinx.coroutines.flow.Flow
+import kotlin.math.abs
 
 class PartnerRepositoryImpl(
     private val db: SouqiDatabase,
@@ -31,11 +36,18 @@ class PartnerRepositoryImpl(
     private val partnerDao = db.partnerDao()
     private val transactionDao = db.transactionDao()
     private val inventoryDao = db.inventoryDao()
+    private val proDao = db.proFeaturesDao()
 
     override fun observeCustomers(): Flow<List<CustomerEntity>> = partnerDao.observeCustomers()
 
     override fun observeCustomerTransactions(customerId: String): Flow<List<CustomerTransactionEntity>> =
         partnerDao.observeCustomerTransactions(customerId)
+
+    override fun observeAllCustomerTransactions(): Flow<List<CustomerTransactionEntity>> =
+        partnerDao.observeAllCustomerTransactions()
+
+    override fun observeDebtAuditLogs(customerId: String): Flow<List<DebtAuditLogEntity>> =
+        proDao.observeDebtAuditLogsForCustomer(customerId)
 
     override fun observeCustomerInvoices(customerId: String): Flow<List<SaleInvoiceEntity>> =
         transactionDao.observeCustomerSaleInvoices(customerId)
@@ -45,13 +57,16 @@ class PartnerRepositoryImpl(
         val deviceId = settingsDataStore.getOrCreateDeviceId()
         val now = System.currentTimeMillis()
         val existing = partnerDao.getCustomerById(customer.id)
-        partnerDao.insertCustomer(
-            customer.copy(
-                createdAt = existing?.createdAt ?: now,
-                updatedAt = now,
-                deviceId = deviceId
-            )
+        val toSave = customer.copy(
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+            deviceId = deviceId
         )
+        if (existing != null) {
+            partnerDao.updateCustomer(toSave)
+        } else {
+            partnerDao.insertCustomer(toSave)
+        }
     }
 
     override suspend fun deleteCustomer(customerId: String) {
@@ -68,25 +83,47 @@ class PartnerRepositoryImpl(
         val now = System.currentTimeMillis()
         db.withTransaction {
             val customer = partnerDao.getCustomerById(customerId) ?: error("الزبون غير موجود")
-            val newDebt = (customer.currentDebt - amount).coerceAtLeast(0.0)
+            val newDebt = FinancialMath.subtractMoney(customer.currentDebt, amount).coerceAtLeast(0.0)
             partnerDao.updateCustomer(
                 customer.copy(
                     currentDebt = newDebt,
                     updatedAt = now
                 )
             )
+            val txId = newUuid()
             partnerDao.insertCustomerTransaction(
                 CustomerTransactionEntity(
-                    id = newUuid(),
+                    id = txId,
                     customerId = customerId,
                     type = CustomerTransactionType.PAYMENT_RECEIVED,
                     amount = amount,
                     balanceAfter = newDebt,
                     notes = notes.ifBlank { "دفعة نقدية من الزبون" },
                     createdAt = now,
+                    deviceId = deviceId,
+                    paidAmount = amount,
+                    remainingAmount = 0.0,
+                    updatedAt = now
+                )
+            )
+            proDao.insertDebtAuditLog(
+                DebtAuditLogEntity(
+                    id = newUuid(),
+                    customerId = customerId,
+                    transactionId = txId,
+                    actionType = DebtAuditAction.CREATED,
+                    oldAmount = 0.0,
+                    newAmount = amount,
+                    oldPaidAmount = 0.0,
+                    newPaidAmount = amount,
+                    oldNotes = "",
+                    newNotes = notes.ifBlank { "دفعة نقدية من الزبون" },
+                    reason = "تسديد من دفتر الديون",
+                    createdAt = now,
                     deviceId = deviceId
                 )
             )
+
             val openShift = transactionDao.getOpenShift()
             transactionDao.insertCashMovement(
                 CashMovementEntity(
@@ -103,9 +140,237 @@ class PartnerRepositoryImpl(
             )
             if (openShift != null) {
                 transactionDao.updateShift(
-                    openShift.copy(expectedCashBalance = openShift.expectedCashBalance + amount)
+                    openShift.copy(expectedCashBalance = FinancialMath.addMoney(openShift.expectedCashBalance, amount))
                 )
             }
+        }
+    }
+
+    override suspend fun addManualCustomerDebt(
+        customerId: String,
+        totalAmount: Double,
+        paidNow: Double,
+        itemsSummary: String,
+        notes: String,
+        addPaidToDrawer: Boolean
+    ): Result<CustomerTransactionEntity> = runCatching {
+        require(totalAmount > 0.0) { "إجمالي الدين يجب أن يكون أكبر من صفر" }
+        require(paidNow >= 0.0 && paidNow <= totalAmount + 0.001) {
+            "المبلغ المدفوع لا يمكن أن يتجاوز إجمالي الدين"
+        }
+        val deviceId = settingsDataStore.getOrCreateDeviceId()
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val customer = partnerDao.getCustomerById(customerId) ?: error("الزبون غير موجود")
+            val clampedPaid = paidNow.coerceIn(0.0, totalAmount)
+            val remaining = FinancialMath.subtractMoney(totalAmount, clampedPaid).coerceAtLeast(0.0)
+            val newDebt = FinancialMath.addMoney(customer.currentDebt, remaining)
+
+            partnerDao.updateCustomer(
+                customer.copy(
+                    currentDebt = newDebt,
+                    updatedAt = now
+                )
+            )
+
+            val tx = CustomerTransactionEntity(
+                id = newUuid(),
+                customerId = customerId,
+                type = CustomerTransactionType.INVOICE_DEBT,
+                amount = totalAmount,
+                balanceAfter = newDebt,
+                referenceId = null,
+                notes = notes.ifBlank { "تقييد دين مباشر في دفتر الديون" },
+                createdAt = now,
+                deviceId = deviceId,
+                paidAmount = clampedPaid,
+                remainingAmount = remaining,
+                itemsSummary = itemsSummary.trim(),
+                updatedAt = now
+            )
+            partnerDao.insertCustomerTransaction(tx)
+
+            proDao.insertDebtAuditLog(
+                DebtAuditLogEntity(
+                    id = newUuid(),
+                    customerId = customerId,
+                    transactionId = tx.id,
+                    actionType = DebtAuditAction.CREATED,
+                    oldAmount = 0.0,
+                    newAmount = totalAmount,
+                    oldPaidAmount = 0.0,
+                    newPaidAmount = clampedPaid,
+                    oldNotes = "",
+                    newNotes = tx.notes,
+                    oldItemsSummary = "",
+                    newItemsSummary = tx.itemsSummary,
+                    reason = "تقييد دين يدوي",
+                    createdAt = now,
+                    deviceId = deviceId
+                )
+            )
+
+            if (addPaidToDrawer && clampedPaid > 0.0001) {
+                val openShift = transactionDao.getOpenShift()
+                transactionDao.insertCashMovement(
+                    CashMovementEntity(
+                        id = newUuid(),
+                        shiftId = openShift?.id,
+                        type = CashMovementType.CUSTOMER_DEBT_PAYMENT,
+                        amount = clampedPaid,
+                        category = "دفعة مقدمة على دين",
+                        description = "دفعة على حساب الزبون: ${customer.name}",
+                        referenceId = tx.id,
+                        createdAt = now,
+                        deviceId = deviceId
+                    )
+                )
+                if (openShift != null) {
+                    transactionDao.updateShift(
+                        openShift.copy(
+                            expectedCashBalance = FinancialMath.addMoney(openShift.expectedCashBalance, clampedPaid)
+                        )
+                    )
+                }
+            }
+            tx
+        }
+    }
+
+    override suspend fun editCustomerTransaction(
+        transactionId: String,
+        newAmount: Double,
+        newPaidAmount: Double,
+        newItemsSummary: String,
+        newNotes: String,
+        reason: String
+    ): Result<Unit> = runCatching {
+        require(newAmount > 0.0) { "المبلغ الجديد يجب أن يكون أكبر من صفر" }
+        require(newPaidAmount >= 0.0 && newPaidAmount <= newAmount + 0.001) {
+            "المدفوع لا يمكن أن يتجاوز الإجمالي"
+        }
+        val deviceId = settingsDataStore.getOrCreateDeviceId()
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val oldTx = partnerDao.getCustomerTransactionById(transactionId) ?: error("الحركة غير موجودة")
+            require(!oldTx.isVoided) { "لا يمكن تعديل حركة ملغاة" }
+
+            val clampedPaid = if (oldTx.type == CustomerTransactionType.PAYMENT_RECEIVED ||
+                oldTx.type == CustomerTransactionType.RETURN_CREDIT
+            ) {
+                newAmount
+            } else {
+                newPaidAmount.coerceIn(0.0, newAmount)
+            }
+            val newRemaining = if (oldTx.type == CustomerTransactionType.PAYMENT_RECEIVED ||
+                oldTx.type == CustomerTransactionType.RETURN_CREDIT
+            ) {
+                0.0
+            } else {
+                FinancialMath.subtractMoney(newAmount, clampedPaid).coerceAtLeast(0.0)
+            }
+
+            proDao.insertDebtAuditLog(
+                DebtAuditLogEntity(
+                    id = newUuid(),
+                    customerId = oldTx.customerId,
+                    transactionId = oldTx.id,
+                    actionType = DebtAuditAction.EDITED,
+                    oldAmount = oldTx.amount,
+                    newAmount = newAmount,
+                    oldPaidAmount = oldTx.paidAmount,
+                    newPaidAmount = clampedPaid,
+                    oldNotes = oldTx.notes,
+                    newNotes = newNotes,
+                    oldItemsSummary = oldTx.itemsSummary,
+                    newItemsSummary = newItemsSummary,
+                    reason = reason.ifBlank { "تعديل حركة دين" },
+                    createdAt = now,
+                    deviceId = deviceId
+                )
+            )
+
+            partnerDao.updateCustomerTransaction(
+                oldTx.copy(
+                    amount = newAmount,
+                    paidAmount = clampedPaid,
+                    remainingAmount = newRemaining,
+                    itemsSummary = newItemsSummary,
+                    notes = newNotes,
+                    isEdited = true,
+                    updatedAt = now
+                )
+            )
+
+            recalculateCustomerLedgerBalances(oldTx.customerId, now)
+        }
+    }
+
+    override suspend fun voidCustomerTransaction(transactionId: String, reason: String): Result<Unit> = runCatching {
+        val deviceId = settingsDataStore.getOrCreateDeviceId()
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val oldTx = partnerDao.getCustomerTransactionById(transactionId) ?: error("الحركة غير موجودة")
+            require(!oldTx.isVoided) { "الحركة ملغاة مسبقاً" }
+
+            proDao.insertDebtAuditLog(
+                DebtAuditLogEntity(
+                    id = newUuid(),
+                    customerId = oldTx.customerId,
+                    transactionId = oldTx.id,
+                    actionType = DebtAuditAction.VOIDED,
+                    oldAmount = oldTx.amount,
+                    newAmount = 0.0,
+                    oldPaidAmount = oldTx.paidAmount,
+                    newPaidAmount = 0.0,
+                    oldNotes = oldTx.notes,
+                    newNotes = oldTx.notes,
+                    oldItemsSummary = oldTx.itemsSummary,
+                    newItemsSummary = oldTx.itemsSummary,
+                    reason = reason.ifBlank { "إلغاء حركة من دفتر الديون" },
+                    createdAt = now,
+                    deviceId = deviceId
+                )
+            )
+
+            partnerDao.updateCustomerTransaction(
+                oldTx.copy(
+                    isVoided = true,
+                    updatedAt = now
+                )
+            )
+
+            recalculateCustomerLedgerBalances(oldTx.customerId, now)
+        }
+    }
+
+    private suspend fun recalculateCustomerLedgerBalances(customerId: String, now: Long) {
+        val activeTxs = partnerDao.getActiveCustomerTransactionsAsc(customerId)
+        var runningBalance = 0.0
+        for (tx in activeTxs) {
+            runningBalance = when (tx.type) {
+                CustomerTransactionType.INVOICE_DEBT,
+                CustomerTransactionType.OPENING_BALANCE -> {
+                    val netDebtIncrease = FinancialMath.subtractMoney(tx.amount, tx.paidAmount).coerceAtLeast(0.0)
+                    FinancialMath.addMoney(runningBalance, netDebtIncrease)
+                }
+                CustomerTransactionType.PAYMENT_RECEIVED,
+                CustomerTransactionType.RETURN_CREDIT -> {
+                    FinancialMath.subtractMoney(runningBalance, tx.amount).coerceAtLeast(0.0)
+                }
+            }
+            if (abs(tx.balanceAfter - runningBalance) > 0.001) {
+                partnerDao.updateCustomerTransaction(tx.copy(balanceAfter = runningBalance))
+            }
+        }
+        val customer = partnerDao.getCustomerById(customerId)
+        if (customer != null) {
+            partnerDao.updateCustomer(
+                customer.copy(
+                    currentDebt = runningBalance.coerceAtLeast(0.0),
+                    updatedAt = now
+                )
+            )
         }
     }
 
@@ -133,13 +398,16 @@ class PartnerRepositoryImpl(
         val deviceId = settingsDataStore.getOrCreateDeviceId()
         val now = System.currentTimeMillis()
         val existing = partnerDao.getSupplierById(supplier.id)
-        partnerDao.insertSupplier(
-            supplier.copy(
-                createdAt = existing?.createdAt ?: now,
-                updatedAt = now,
-                deviceId = deviceId
-            )
+        val toSave = supplier.copy(
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+            deviceId = deviceId
         )
+        if (existing != null) {
+            partnerDao.updateSupplier(toSave)
+        } else {
+            partnerDao.insertSupplier(toSave)
+        }
     }
 
     override suspend fun deleteSupplier(supplierId: String) {
@@ -157,7 +425,7 @@ class PartnerRepositoryImpl(
         val now = System.currentTimeMillis()
         db.withTransaction {
             val supplier = partnerDao.getSupplierById(supplierId) ?: error("المورد غير موجود")
-            val newBal = (supplier.currentBalance - amount).coerceAtLeast(0.0)
+            val newBal = FinancialMath.subtractMoney(supplier.currentBalance, amount).coerceAtLeast(0.0)
             partnerDao.updateSupplier(
                 supplier.copy(currentBalance = newBal, updatedAt = now)
             )
@@ -190,7 +458,7 @@ class PartnerRepositoryImpl(
                 )
                 if (openShift != null) {
                     transactionDao.updateShift(
-                        openShift.copy(expectedCashBalance = openShift.expectedCashBalance - amount)
+                        openShift.copy(expectedCashBalance = FinancialMath.subtractMoney(openShift.expectedCashBalance, amount))
                     )
                 }
             }
@@ -216,12 +484,34 @@ class PartnerRepositoryImpl(
 
                     val baseAdded = draft.quantity * draft.conversionFactor
                     val costPerBase = if (draft.conversionFactor > 0.0) draft.unitCost / draft.conversionFactor else draft.unitCost
-                    subtotal += draft.lineTotal
+                    subtotal = FinancialMath.addMoney(subtotal, draft.lineTotal)
 
-                    // Update product stock & latest purchase price
+                    val newStock = product.currentStock + baseAdded
+                    val newIntStock = if (product.baseUnitId in setOf("unit-kg", "unit-liter")) {
+                        FinancialMath.kgToGrams(newStock)
+                    } else Math.round(newStock)
+
+                    if (abs(product.purchasePrice - costPerBase) > 0.0001 || supplier != null) {
+                        proDao.insertPriceHistory(
+                            PurchasePriceHistoryEntity(
+                                id = newUuid(),
+                                productId = product.id,
+                                supplierId = supplier?.id,
+                                supplierNameSnapshot = supplier?.name,
+                                oldPurchasePrice = product.purchasePrice,
+                                newPurchasePrice = costPerBase,
+                                purchaseInvoiceId = request.purchaseId,
+                                notes = "فاتورة شراء #$invoiceNumber",
+                                createdAt = now,
+                                deviceId = deviceId
+                            )
+                        )
+                    }
+
                     inventoryDao.updateProduct(
                         product.copy(
-                            currentStock = product.currentStock + baseAdded,
+                            currentStock = newStock,
+                            stockBaseGramsOrUnits = newIntStock,
                             purchasePrice = costPerBase,
                             trackExpiry = product.trackExpiry || (draft.expiryDate != null),
                             updatedAt = now
@@ -287,9 +577,9 @@ class PartnerRepositoryImpl(
                 }
 
                 val discount = request.discountAmount.coerceIn(0.0, subtotal)
-                val totalAmount = (subtotal - discount).coerceAtLeast(0.0)
+                val totalAmount = FinancialMath.subtractMoney(subtotal, discount).coerceAtLeast(0.0)
                 val paidAmount = request.paidAmount.coerceIn(0.0, totalAmount)
-                val remaining = (totalAmount - paidAmount).coerceAtLeast(0.0)
+                val remaining = FinancialMath.subtractMoney(totalAmount, paidAmount).coerceAtLeast(0.0)
 
                 val invoice = PurchaseInvoiceEntity(
                     id = request.purchaseId,
@@ -314,7 +604,7 @@ class PartnerRepositoryImpl(
                 transactionDao.insertPurchaseItems(purchaseItems)
 
                 if (supplier != null && remaining > 0.0001) {
-                    val newBal = supplier.currentBalance + remaining
+                    val newBal = FinancialMath.addMoney(supplier.currentBalance, remaining)
                     partnerDao.updateSupplier(
                         supplier.copy(currentBalance = newBal, updatedAt = now)
                     )
@@ -350,7 +640,7 @@ class PartnerRepositoryImpl(
                     )
                     if (openShift != null) {
                         transactionDao.updateShift(
-                            openShift.copy(expectedCashBalance = openShift.expectedCashBalance - paidAmount)
+                            openShift.copy(expectedCashBalance = FinancialMath.subtractMoney(openShift.expectedCashBalance, paidAmount))
                         )
                     }
                 }
@@ -379,10 +669,15 @@ class PartnerRepositoryImpl(
                 if (actualQty <= 0.0) continue
 
                 val baseOut = actualQty * item.conversionFactor
-                val lineReturnVal = actualQty * item.unitCost
-                totalReturnValue += lineReturnVal
+                val lineReturnVal = FinancialMath.multiplyMoney(actualQty, item.unitCost)
+                totalReturnValue = FinancialMath.addMoney(totalReturnValue, lineReturnVal)
 
-                inventoryDao.adjustProductStock(item.productId, -baseOut, now)
+                val prod = inventoryDao.getProductById(item.productId)
+                val deltaInt = if (prod?.baseUnitId in setOf("unit-kg", "unit-liter")) {
+                    FinancialMath.kgToGrams(baseOut)
+                } else Math.round(baseOut)
+
+                inventoryDao.adjustProductStockWithInt(item.productId, -baseOut, -deltaInt, now)
                 if (item.batchId != null) {
                     val batch = inventoryDao.getBatchById(item.batchId)
                     if (batch != null) {
@@ -415,9 +710,9 @@ class PartnerRepositoryImpl(
             }
 
             if (totalReturnValue > 0.0) {
-                val newTotal = (purchase.totalAmount - totalReturnValue).coerceAtLeast(0.0)
+                val newTotal = FinancialMath.subtractMoney(purchase.totalAmount, totalReturnValue).coerceAtLeast(0.0)
                 val balReduce = minOf(purchase.remainingBalance, totalReturnValue)
-                val newRemBal = (purchase.remainingBalance - balReduce).coerceAtLeast(0.0)
+                val newRemBal = FinancialMath.subtractMoney(purchase.remainingBalance, balReduce).coerceAtLeast(0.0)
                 val updatedItems = transactionDao.getPurchaseItemsForInvoice(purchaseId)
                 val allReturned = updatedItems.all { it.returnedQuantity + 0.0001 >= it.quantityPurchased }
 
@@ -433,7 +728,7 @@ class PartnerRepositoryImpl(
                 if (purchase.supplierId != null && balReduce > 0.0) {
                     val supplier = partnerDao.getSupplierById(purchase.supplierId)
                     if (supplier != null) {
-                        val newSupBal = (supplier.currentBalance - balReduce).coerceAtLeast(0.0)
+                        val newSupBal = FinancialMath.subtractMoney(supplier.currentBalance, balReduce).coerceAtLeast(0.0)
                         partnerDao.updateSupplier(supplier.copy(currentBalance = newSupBal, updatedAt = now))
                         partnerDao.insertSupplierTransaction(
                             SupplierTransactionEntity(

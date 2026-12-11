@@ -41,6 +41,15 @@ interface PartnerDao {
     @Query("SELECT * FROM customer_transactions WHERE customerId = :customerId ORDER BY createdAt DESC")
     fun observeCustomerTransactions(customerId: String): Flow<List<CustomerTransactionEntity>>
 
+    @Query("SELECT * FROM customer_transactions ORDER BY createdAt DESC")
+    fun observeAllCustomerTransactions(): Flow<List<CustomerTransactionEntity>>
+
+    @Query("SELECT * FROM customer_transactions WHERE customerId = :customerId AND isVoided = 0 ORDER BY createdAt ASC")
+    suspend fun getActiveCustomerTransactionsAsc(customerId: String): List<CustomerTransactionEntity>
+
+    @Query("SELECT * FROM customer_transactions WHERE id = :txId LIMIT 1")
+    suspend fun getCustomerTransactionById(txId: String): CustomerTransactionEntity?
+
     @Query("SELECT * FROM customer_transactions")
     suspend fun getAllCustomerTransactions(): List<CustomerTransactionEntity>
 
@@ -49,6 +58,9 @@ interface PartnerDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCustomerTransactions(txs: List<CustomerTransactionEntity>)
+
+    @Update
+    suspend fun updateCustomerTransaction(tx: CustomerTransactionEntity)
 
     // Suppliers
     @Query("SELECT * FROM suppliers WHERE isDeleted = 0 ORDER BY name ASC")

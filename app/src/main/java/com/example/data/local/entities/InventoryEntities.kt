@@ -6,6 +6,12 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.core.sync.newUuid
 
+enum class MeasurementType(val labelAr: String) {
+    PIECE("بالقطعة"),
+    WEIGHT_GRAM("بالوزن (كغ / غرام)"),
+    VOLUME_ML("بالحجم (لتر / مل)")
+}
+
 @Entity(
     tableName = "products",
     foreignKeys = [
@@ -44,7 +50,14 @@ data class ProductEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val deviceId: String = "local",
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    // v2 Pro fields
+    val isWeighted: Boolean = false,
+    val measurementType: MeasurementType = MeasurementType.PIECE,
+    val stockBaseGramsOrUnits: Long = 0L,
+    val wholesalePrice: Double = 0.0,
+    val isQuickAccess: Boolean = false,
+    val scalePluCode: String? = null
 )
 
 @Entity(
@@ -81,7 +94,9 @@ data class ProductUnitConversionEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val deviceId: String = "local",
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    // v2 Pro field
+    val wholesalePrice: Double = 0.0
 )
 
 @Entity(

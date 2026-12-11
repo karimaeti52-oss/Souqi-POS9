@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -20,19 +21,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EventAvailable
+import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WarningAmber
@@ -46,6 +55,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -79,11 +90,18 @@ import com.example.core.sync.newUuid
 import com.example.core.util.BarcodeScannerDialog
 import com.example.core.util.FormatUtils
 import com.example.data.local.entities.CategoryEntity
+import com.example.data.local.entities.ProductBarcodeEntity
 import com.example.data.local.entities.ProductBatchEntity
 import com.example.data.local.entities.ProductEntity
 import com.example.data.local.entities.ProductUnitConversionEntity
+import com.example.data.local.entities.PromotionDiscountType
+import com.example.data.local.entities.PromotionEntity
+import com.example.data.local.entities.PurchasePriceHistoryEntity
+import com.example.data.local.entities.StockAuditEntity
+import com.example.data.local.entities.StockMovementEntity
 import com.example.data.local.entities.StockMovementType
 import com.example.data.local.entities.UnitEntity
+import com.example.domain.model.StockAuditLineInput
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AlertRed
@@ -105,6 +123,10 @@ fun InventoryScreen(
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val units by viewModel.units.collectAsStateWithLifecycle()
     val conversions by viewModel.conversions.collectAsStateWithLifecycle()
+    val productBarcodes by viewModel.productBarcodes.collectAsStateWithLifecycle()
+    val priceHistory by viewModel.priceHistory.collectAsStateWithLifecycle()
+    val promotions by viewModel.promotions.collectAsStateWithLifecycle()
+    val stockAudits by viewModel.stockAudits.collectAsStateWithLifecycle()
     val batches by viewModel.batches.collectAsStateWithLifecycle()
     val movements by viewModel.movements.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -116,7 +138,41 @@ fun InventoryScreen(
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
     var adjustProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var priceHistoryProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showBatchDialog by remember { mutableStateOf(false) }
+    var showPromotionDialog by remember { mutableStateOf(false) }
+    var showStockAuditDialog by remember { mutableStateOf(false) }
+
+    val exportXlsxLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        if (uri != null) {
+            context.contentResolver.openOutputStream(uri)?.let { out ->
+                viewModel.exportProductsToXlsx(out)
+            }
+        }
+    }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            context.contentResolver.openOutputStream(uri)?.let { out ->
+                viewModel.exportProductsToCsv(out)
+            }
+        }
+    }
+
+    val importExcelLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val fileName = resolveFileName(context, uri)
+            context.contentResolver.openInputStream(uri)?.let { input ->
+                viewModel.importProductsFromStream(input, fileName)
+            }
+        }
+    }
 
     LaunchedEffect(message) {
         if (message != null) {
@@ -144,6 +200,12 @@ fun InventoryScreen(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "إضافة دفعة صلاحية")
                 }
+                3 -> FloatingActionButton(
+                    onClick = { showPromotionDialog = true },
+                    modifier = Modifier.testTag("inventory_add_promo_fab")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "إضافة عرض")
+                }
             }
         }
     ) { innerPadding ->
@@ -153,11 +215,16 @@ fun InventoryScreen(
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            PrimaryScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 12.dp) {
+            PrimaryScrollableTabRow(
+                selectedTabIndex = selectedTab,
+                edgePadding = 12.dp,
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("المنتجات") })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("التصنيفات والوحدات") })
                 Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("الصلاحية والدفعات") })
-                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("سجل الحركة") })
+                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("العروض") })
+                Tab(selected = selectedTab == 4, onClick = { selectedTab = 4 }, text = { Text("الجرد والحركات") })
             }
 
             when (selectedTab) {
@@ -168,13 +235,28 @@ fun InventoryScreen(
                     categories = categories,
                     units = units,
                     conversions = conversions,
+                    productBarcodes = productBarcodes,
                     onSearchChange = viewModel::setSearchQuery,
                     onToggleLowStock = viewModel::toggleLowStockFilter,
+                    onExportXlsx = { exportXlsxLauncher.launch("souqi_products.xlsx") },
+                    onExportCsv = { exportCsvLauncher.launch("souqi_products.csv") },
+                    onImportSpreadsheet = {
+                        importExcelLauncher.launch(
+                            arrayOf(
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "text/csv",
+                                "text/comma-separated-values",
+                                "*/*"
+                            )
+                        )
+                    },
+                    onOpenStockAudit = { showStockAuditDialog = true },
                     onEditProduct = {
                         editingProduct = it
                         showProductDialog = true
                     },
                     onAdjustStock = { adjustProduct = it },
+                    onViewPriceHistory = { priceHistoryProduct = it },
                     onDeleteProduct = { viewModel.deleteProduct(it.id) }
                 )
                 1 -> CategoriesUnitsTab(
@@ -188,9 +270,17 @@ fun InventoryScreen(
                     batches = batches,
                     products = allProducts
                 )
-                3 -> MovementsTab(
+                3 -> PromotionsTab(
+                    promotions = promotions,
+                    products = allProducts,
+                    categories = categories,
+                    onDeletePromotion = viewModel::deletePromotion
+                )
+                4 -> AuditsAndMovementsTab(
+                    audits = stockAudits,
                     movements = movements,
-                    products = allProducts
+                    products = allProducts,
+                    onOpenStockAudit = { showStockAuditDialog = true }
                 )
             }
         }
@@ -199,13 +289,18 @@ fun InventoryScreen(
     if (showProductDialog) {
         val existing = editingProduct
         val existingConvs = if (existing != null) conversions.filter { it.productId == existing.id } else emptyList()
+        val existingExtras = if (existing != null) {
+            productBarcodes.filter { it.productId == existing.id }.map { it.barcode }
+        } else emptyList()
+
         ProductEditorDialog(
             existing = existing,
             existingConversions = existingConvs,
+            existingExtraBarcodes = existingExtras,
             categories = categories,
             units = units,
             onDismiss = { showProductDialog = false },
-            onSave = { name, barcode, catId, unitId, buyPrice, sellPrice, stock, minAlert, trackExp, imgUri, convs ->
+            onSave = { name, barcode, catId, unitId, buyPrice, sellPrice, wholesalePrice, stock, minAlert, trackExp, isWeighted, isQuick, plu, imgUri, convs, extras ->
                 viewModel.saveProduct(
                     existingId = existing?.id,
                     name = name,
@@ -218,7 +313,12 @@ fun InventoryScreen(
                     minStockAlert = minAlert,
                     trackExpiry = trackExp,
                     imageUri = imgUri,
-                    conversions = convs
+                    conversions = convs,
+                    wholesalePrice = wholesalePrice,
+                    isWeighted = isWeighted,
+                    isQuickAccess = isQuick,
+                    scalePluCode = plu,
+                    extraBarcodes = extras
                 )
                 showProductDialog = false
             }
@@ -236,6 +336,37 @@ fun InventoryScreen(
         )
     }
 
+    priceHistoryProduct?.let { prod ->
+        val logs = priceHistory.filter { it.productId == prod.id }
+        AlertDialog(
+            onDismissRequest = { priceHistoryProduct = null },
+            title = { Text("سجل أسعار الشراء: ${prod.name}", fontWeight = FontWeight.Bold) },
+            text = {
+                if (logs.isEmpty()) {
+                    Text("لم يتغير سعر الشراء لهذا المنتج منذ إضافته.")
+                } else {
+                    LazyColumn(modifier = Modifier.height(260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(logs, key = { it.id }) { h ->
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                                Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "${FormatUtils.formatMoney(h.oldPurchasePrice)} -> ${FormatUtils.formatMoney(h.newPurchasePrice)}",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "${h.supplierNameSnapshot ?: "تعديل مباشر"} • ${FormatUtils.formatDateTime(h.createdAt)}",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { priceHistoryProduct = null }) { Text("إغلاق") } }
+        )
+    }
+
     if (showBatchDialog) {
         AddBatchDialog(
             products = allProducts,
@@ -246,6 +377,42 @@ fun InventoryScreen(
             }
         )
     }
+
+    if (showPromotionDialog) {
+        AddPromotionDialog(
+            products = allProducts,
+            categories = categories,
+            onDismiss = { showPromotionDialog = false },
+            onSave = { promo ->
+                viewModel.savePromotion(promo)
+                showPromotionDialog = false
+            }
+        )
+    }
+
+    if (showStockAuditDialog) {
+        StockAuditDialog(
+            products = allProducts,
+            onDismiss = { showStockAuditDialog = false },
+            onApply = { title, lines, notes ->
+                viewModel.applyStockAudit(title, lines, notes)
+                showStockAuditDialog = false
+            }
+        )
+    }
+}
+
+private fun resolveFileName(context: android.content.Context, uri: Uri): String {
+    var name = uri.lastPathSegment.orEmpty()
+    runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) name = cursor.getString(idx) ?: name
+            }
+        }
+    }
+    return name
 }
 
 @Composable
@@ -256,17 +423,23 @@ private fun ProductsTab(
     categories: List<CategoryEntity>,
     units: List<UnitEntity>,
     conversions: List<ProductUnitConversionEntity>,
+    productBarcodes: List<ProductBarcodeEntity>,
     onSearchChange: (String) -> Unit,
     onToggleLowStock: () -> Unit,
+    onExportXlsx: () -> Unit,
+    onExportCsv: () -> Unit,
+    onImportSpreadsheet: () -> Unit,
+    onOpenStockAudit: () -> Unit,
     onEditProduct: (ProductEntity) -> Unit,
     onAdjustStock: (ProductEntity) -> Unit,
+    onViewPriceHistory: (ProductEntity) -> Unit,
     onDeleteProduct: (ProductEntity) -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -276,7 +449,7 @@ private fun ProductsTab(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                placeholder = { Text("بحث بالاسم أو الباركود...") },
+                placeholder = { Text("بحث بالاسم أو الباركود أو PLU...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
@@ -289,11 +462,55 @@ private fun ProductsTab(
             )
         }
 
+        // Commercial Bulk Tools: Excel Export/Import + Stock Audit
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                OutlinedButton(
+                    onClick = onOpenStockAudit,
+                    modifier = Modifier.testTag("inventory_stock_audit_button")
+                ) {
+                    Icon(Icons.Default.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("جرد شامل")
+                }
+            }
+            item {
+                OutlinedButton(
+                    onClick = onExportXlsx,
+                    modifier = Modifier.testTag("inventory_export_xlsx_button")
+                ) {
+                    Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("تصدير Excel")
+                }
+            }
+            item {
+                OutlinedButton(
+                    onClick = onExportCsv,
+                    modifier = Modifier.testTag("inventory_export_csv_button")
+                ) {
+                    Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("تصدير CSV")
+                }
+            }
+            item {
+                OutlinedButton(
+                    onClick = onImportSpreadsheet,
+                    modifier = Modifier.testTag("inventory_import_excel_button")
+                ) {
+                    Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("استيراد Excel/CSV")
+                }
+            }
+        }
+
         if (products.isEmpty()) {
             EmptyStatePanel(
                 icon = Icons.Default.Inventory2,
                 title = "لا توجد منتجات",
-                subtitle = "اضغط على زر (+) لإضافة منتج جديد مع الباركود والوحدات."
+                subtitle = "اضغط على زر (+) لإضافة منتج جديد أو استورد من ملف Excel."
             )
         } else {
             LazyColumn(
@@ -304,13 +521,14 @@ private fun ProductsTab(
                     val catName = categories.firstOrNull { it.id == prod.categoryId }?.name ?: "عام"
                     val unitName = units.firstOrNull { it.id == prod.baseUnitId }?.symbol ?: "قطعة"
                     val convCount = conversions.count { it.productId == prod.id }
+                    val extraBarcodeCount = productBarcodes.count { it.productId == prod.id }
                     val isLow = prod.currentStock <= prod.minStockAlert
 
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(
                             1.dp,
-                            if (isLow) AlertRed.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                            if (isLow) AlertRed.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline
                         )
                     ) {
                         Row(
@@ -334,40 +552,65 @@ private fun ProductsTab(
                                     modifier = Modifier
                                         .size(54.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Default.Inventory2, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Icon(
+                                        imageVector = if (prod.isWeighted) Icons.Default.Scale else Icons.Default.Inventory2,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                             }
 
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(prod.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(prod.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    if (prod.isQuickAccess) {
+                                        Icon(Icons.Default.Bolt, contentDescription = "سريع", tint = WarningAmber, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                                 Text(
-                                    text = "$catName • شراء: ${FormatUtils.formatMoney(prod.purchasePrice)} • بيع: ${FormatUtils.formatMoney(prod.salePrice)}",
+                                    text = buildString {
+                                        append("$catName • شراء: ${FormatUtils.formatMoney(prod.purchasePrice)} • بيع: ${FormatUtils.formatMoney(prod.salePrice)}")
+                                        if (prod.wholesalePrice > 0.0) {
+                                            append(" • جملة: ${FormatUtils.formatMoney(prod.wholesalePrice)}")
+                                        }
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusPill(
-                                        text = "المخزون: ${FormatUtils.formatQty(prod.currentStock)} $unitName",
-                                        color = if (isLow) AlertRed else EmeraldSuccess
-                                    )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    item {
+                                        StatusPill(
+                                            text = "المخزون: ${FormatUtils.formatQty(prod.currentStock)} $unitName",
+                                            color = if (isLow) AlertRed else EmeraldSuccess
+                                        )
+                                    }
+                                    if (prod.isWeighted) {
+                                        item { StatusPill(text = "بالوزن", color = MaterialTheme.colorScheme.primary) }
+                                    }
                                     if (convCount > 0) {
-                                        StatusPill(text = "$convCount وحدة بيع", color = MaterialTheme.colorScheme.primary)
+                                        item { StatusPill(text = "$convCount وحدة", color = MaterialTheme.colorScheme.primary) }
+                                    }
+                                    if (extraBarcodeCount > 0) {
+                                        item { StatusPill(text = "+$extraBarcodeCount باركود", color = MaterialTheme.colorScheme.primary) }
                                     }
                                 }
                             }
 
                             Column {
-                                IconButton(onClick = { onAdjustStock(prod) }) {
-                                    Icon(Icons.Default.Tune, contentDescription = "تسوية المخزون", tint = MaterialTheme.colorScheme.primary)
+                                IconButton(onClick = { onAdjustStock(prod) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.Tune, contentDescription = "تسوية المخزون / تالف", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { onEditProduct(prod) }) {
-                                    Icon(Icons.Default.Edit, contentDescription = "تعديل")
+                                IconButton(onClick = { onViewPriceHistory(prod) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.PriceChange, contentDescription = "سجل الأسعار", modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { onDeleteProduct(prod) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "حذف", tint = AlertRed)
+                                IconButton(onClick = { onEditProduct(prod) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { onDeleteProduct(prod) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.Delete, contentDescription = "حذف", tint = AlertRed, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -417,7 +660,10 @@ private fun CategoriesUnitsTab(
         }
 
         items(categories, key = { it.id }) { cat ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -466,7 +712,10 @@ private fun CategoriesUnitsTab(
         }
 
         items(units, key = { it.id }) { u ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -549,21 +798,122 @@ private fun BatchesExpiryTab(
 }
 
 @Composable
-private fun MovementsTab(
-    movements: List<com.example.data.local.entities.StockMovementEntity>,
-    products: List<ProductEntity>
+private fun PromotionsTab(
+    promotions: List<PromotionEntity>,
+    products: List<ProductEntity>,
+    categories: List<CategoryEntity>,
+    onDeletePromotion: (String) -> Unit
 ) {
-    if (movements.isEmpty()) {
+    if (promotions.isEmpty()) {
         EmptyStatePanel(
-            icon = Icons.Default.History,
-            title = "سجل حركات المخزون فارغ",
-            subtitle = "تُسجل هنا كل عمليات البيع، الشراء، الجرد، التالف والمرتجعات تلقائياً."
+            icon = Icons.Default.LocalOffer,
+            title = "لا توجد عروض ترويجية",
+            subtitle = "اضغط على (+) لإضافة خصم نسبة أو مبلغ على منتج أو تصنيف يطبق تلقائياً في الكاشير."
         )
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 80.dp)
         ) {
+            items(promotions, key = { it.id }) { promo ->
+                val targetName = when {
+                    promo.productId != null -> products.firstOrNull { it.id == promo.productId }?.name ?: "منتج"
+                    promo.categoryId != null -> "تصنيف: ${categories.firstOrNull { it.id == promo.categoryId }?.name ?: ""}"
+                    else -> "جميع المنتجات"
+                }
+                val valStr = if (promo.discountType == PromotionDiscountType.PERCENTAGE) {
+                    "${FormatUtils.formatRawNumber(promo.discountValue)}%"
+                } else {
+                    FormatUtils.formatMoney(promo.discountValue)
+                }
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(promo.title, fontWeight = FontWeight.Bold)
+                            Text("$targetName • أقل كمية: ${FormatUtils.formatQty(promo.minQuantity)}", style = MaterialTheme.typography.bodySmall)
+                            StatusPill(text = "خصم $valStr", color = EmeraldSuccess)
+                        }
+                        IconButton(onClick = { onDeletePromotion(promo.id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "حذف العرض", tint = AlertRed)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuditsAndMovementsTab(
+    audits: List<StockAuditEntity>,
+    movements: List<StockMovementEntity>,
+    products: List<ProductEntity>,
+    onOpenStockAudit: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("عمليات الجرد المطبّقة (${audits.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Button(onClick = onOpenStockAudit) {
+                    Icon(Icons.Default.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("بدء جرد")
+                }
+            }
+        }
+
+        items(audits.take(10), key = { it.id }) { a ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(a.title, fontWeight = FontWeight.Bold)
+                        Text("${a.totalItemsCounted} صنف • ${FormatUtils.formatDateTime(a.createdAt)}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    StatusPill(
+                        text = "فارق: ${FormatUtils.formatMoney(a.totalVarianceValue)}",
+                        color = if (a.totalVarianceValue < 0) AlertRed else EmeraldSuccess
+                    )
+                }
+            }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text("سجل حركات المخزون والتالف", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+
+        if (movements.isEmpty()) {
+            item {
+                EmptyStatePanel(
+                    icon = Icons.Default.History,
+                    title = "سجل حركات المخزون فارغ",
+                    subtitle = "تُسجل هنا كل عمليات البيع، الشراء، الجرد، التالف والمرتجعات تلقائياً."
+                )
+            }
+        } else {
             items(movements, key = { it.id }) { m ->
                 val prodName = products.firstOrNull { it.id == m.productId }?.name ?: "منتج"
                 val typeAr = when (m.movementType) {
@@ -577,7 +927,10 @@ private fun MovementsTab(
                     StockMovementType.DAMAGED -> "منتج تالف"
                 }
                 val isPositive = m.quantityDelta >= 0
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -609,6 +962,7 @@ private fun MovementsTab(
 private fun ProductEditorDialog(
     existing: ProductEntity?,
     existingConversions: List<ProductUnitConversionEntity>,
+    existingExtraBarcodes: List<String>,
     categories: List<CategoryEntity>,
     units: List<UnitEntity>,
     onDismiss: () -> Unit,
@@ -619,11 +973,16 @@ private fun ProductEditorDialog(
         unitId: String,
         buyPrice: Double,
         sellPrice: Double,
+        wholesalePrice: Double,
         stock: Double,
         minAlert: Double,
         trackExp: Boolean,
+        isWeighted: Boolean,
+        isQuickAccess: Boolean,
+        pluCode: String?,
         imageUri: String?,
-        conversions: List<ProductUnitConversionEntity>
+        conversions: List<ProductUnitConversionEntity>,
+        extraBarcodes: List<String>
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -631,13 +990,20 @@ private fun ProductEditorDialog(
     var barcode by remember { mutableStateOf(existing?.barcode ?: "") }
     var selectedCatId by remember { mutableStateOf(existing?.categoryId ?: categories.firstOrNull()?.id) }
     var selectedUnitId by remember { mutableStateOf(existing?.baseUnitId ?: units.firstOrNull()?.id ?: "unit-piece") }
-    var purchasePrice by remember { mutableStateOf(existing?.purchasePrice?.let { FormatUtils.formatQty(it) } ?: "") }
-    var salePrice by remember { mutableStateOf(existing?.salePrice?.let { FormatUtils.formatQty(it) } ?: "") }
-    var stock by remember { mutableStateOf(existing?.currentStock?.let { FormatUtils.formatQty(it) } ?: "0") }
-    var minAlert by remember { mutableStateOf(existing?.minStockAlert?.let { FormatUtils.formatQty(it) } ?: "5") }
+    var purchasePrice by remember { mutableStateOf(existing?.purchasePrice?.let { FormatUtils.formatRawNumber(it) } ?: "") }
+    var salePrice by remember { mutableStateOf(existing?.salePrice?.let { FormatUtils.formatRawNumber(it) } ?: "") }
+    var wholesalePrice by remember { mutableStateOf(existing?.wholesalePrice?.takeIf { it > 0 }?.let { FormatUtils.formatRawNumber(it) } ?: "") }
+    var stock by remember { mutableStateOf(existing?.currentStock?.let { FormatUtils.formatRawNumber(it) } ?: "0") }
+    var minAlert by remember { mutableStateOf(existing?.minStockAlert?.let { FormatUtils.formatRawNumber(it) } ?: "5") }
     var trackExpiry by remember { mutableStateOf(existing?.trackExpiry ?: false) }
+    var isWeighted by remember { mutableStateOf(existing?.isWeighted ?: false) }
+    var isQuickAccess by remember { mutableStateOf(existing?.isQuickAccess ?: false) }
+    var pluCode by remember { mutableStateOf(existing?.scalePluCode ?: "") }
     var imageUri by remember { mutableStateOf(existing?.imageUri) }
-    var showScanner by remember { mutableStateOf(false) }
+    var scanTarget by remember { mutableStateOf<String?>(null) } // "primary" or "extra"
+
+    val extraBarcodesList = remember { mutableStateListOf<String>().apply { addAll(existingExtraBarcodes) } }
+    var newExtraBarcode by remember { mutableStateOf("") }
 
     val conversionsList = remember { mutableStateListOf<ProductUnitConversionEntity>().apply { addAll(existingConversions) } }
     var convUnitName by remember { mutableStateOf("كرتونة") }
@@ -651,7 +1017,6 @@ private fun ProductEditorDialog(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            // Persist locally into app filesDir so backup & offline display always work
             val dir = File(context.filesDir, "product_images").apply { if (!exists()) mkdirs() }
             val dest = File(dir, "prod_${System.currentTimeMillis()}.jpg")
             runCatching {
@@ -668,7 +1033,7 @@ private fun ProductEditorDialog(
         title = { Text(if (existing == null) "إضافة منتج جديد" else "تعديل المنتج", fontWeight = FontWeight.Bold) },
         text = {
             LazyColumn(
-                modifier = Modifier.height(440.dp),
+                modifier = Modifier.height(460.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
@@ -704,12 +1069,45 @@ private fun ProductEditorDialog(
                         OutlinedTextField(
                             value = barcode,
                             onValueChange = { barcode = it },
-                            label = { Text("الباركود") },
+                            label = { Text("الباركود الأساسي") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = { showScanner = true }) {
+                        IconButton(onClick = { scanTarget = "primary" }) {
                             Icon(Icons.Default.QrCodeScanner, contentDescription = "مسح الباركود")
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = newExtraBarcode,
+                            onValueChange = { newExtraBarcode = it },
+                            label = { Text("باركود إضافي") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { scanTarget = "extra" }) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = "مسح إضافي")
+                        }
+                        IconButton(onClick = {
+                            val code = newExtraBarcode.trim()
+                            if (code.isNotEmpty() && code !in extraBarcodesList) {
+                                extraBarcodesList.add(code)
+                                newExtraBarcode = ""
+                            }
+                        }) {
+                            Icon(Icons.Default.Add, contentDescription = "إضافة باركود")
+                        }
+                    }
+                }
+                items(extraBarcodesList) { code ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("• باركود إضافي: $code", style = MaterialTheme.typography.bodySmall)
+                        IconButton(onClick = { extraBarcodesList.remove(code) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "حذف", tint = AlertRed, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -733,7 +1131,11 @@ private fun ProductEditorDialog(
                             }
                             DropdownMenu(expanded = unitMenu, onDismissRequest = { unitMenu = false }) {
                                 units.forEach { u ->
-                                    DropdownMenuItem(text = { Text(u.name) }, onClick = { selectedUnitId = u.id; unitMenu = false })
+                                    DropdownMenuItem(text = { Text(u.name) }, onClick = {
+                                        selectedUnitId = u.id
+                                        if (u.id in setOf("unit-kg", "unit-liter")) isWeighted = true
+                                        unitMenu = false
+                                    })
                                 }
                             }
                         }
@@ -752,12 +1154,20 @@ private fun ProductEditorDialog(
                         OutlinedTextField(
                             value = salePrice,
                             onValueChange = { salePrice = it },
-                            label = { Text("سعر البيع") },
+                            label = { Text(if (isWeighted) "سعر الكيلو/اللتر" else "سعر البيع") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    OutlinedTextField(
+                        value = wholesalePrice,
+                        onValueChange = { wholesalePrice = it },
+                        label = { Text("سعر الجملة (اختياري)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -781,36 +1191,34 @@ private fun ProductEditorDialog(
                 }
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = isWeighted, onCheckedChange = { isWeighted = it })
+                        Text("منتج يباع بالوزن / اللتر (حساب تلقائي بالغرام)")
+                    }
+                    if (isWeighted) {
+                        OutlinedTextField(
+                            value = pluCode,
+                            onValueChange = { pluCode = it },
+                            label = { Text("رمز الميزان الإلكتروني (PLU اختياري)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = isQuickAccess, onCheckedChange = { isQuickAccess = it })
+                        Text("إظهار في شريط الوصول السريع بالكاشير")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = trackExpiry, onCheckedChange = { trackExpiry = it })
                         Text("تفعيل تتبع تواريخ الصلاحية (FEFO)")
                     }
                 }
                 item {
+                    HorizontalDivider()
                     Text("وحدات البيع الإضافية (مثل: كرتونة = 12 قطعة)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = convUnitName,
-                            onValueChange = { convUnitName = it },
-                            label = { Text("الوحدة") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = convFactor,
-                            onValueChange = { convFactor = it },
-                            label = { Text("المعامل") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.width(72.dp)
-                        )
-                        OutlinedTextField(
-                            value = convSalePrice,
-                            onValueChange = { convSalePrice = it },
-                            label = { Text("السعر") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
+                        OutlinedTextField(value = convUnitName, onValueChange = { convUnitName = it }, label = { Text("الوحدة") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = convFactor, onValueChange = { convFactor = it }, label = { Text("المعامل") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.width(72.dp))
+                        OutlinedTextField(value = convSalePrice, onValueChange = { convSalePrice = it }, label = { Text("السعر") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
                     }
                     TextButton(onClick = {
                         val factor = convFactor.toDoubleOrNull() ?: 1.0
@@ -857,11 +1265,16 @@ private fun ProductEditorDialog(
                             selectedUnitId,
                             purchasePrice.toDoubleOrNull() ?: 0.0,
                             salePrice.toDoubleOrNull() ?: 0.0,
+                            wholesalePrice.toDoubleOrNull() ?: 0.0,
                             stock.toDoubleOrNull() ?: 0.0,
                             minAlert.toDoubleOrNull() ?: 5.0,
                             trackExpiry,
+                            isWeighted,
+                            isQuickAccess,
+                            pluCode,
                             imageUri,
-                            conversionsList.toList()
+                            conversionsList.toList(),
+                            extraBarcodesList.toList()
                         )
                     }
                 },
@@ -873,13 +1286,15 @@ private fun ProductEditorDialog(
         }
     )
 
-    if (showScanner) {
+    scanTarget?.let { target ->
         BarcodeScannerDialog(
-            onBarcodeDetected = {
-                barcode = it
-                showScanner = false
+            allowContinuousMode = false,
+            onBarcodeDetected = { code ->
+                if (target == "primary") barcode = code
+                else if (code.isNotBlank() && code !in extraBarcodesList) extraBarcodesList.add(code)
+                scanTarget = null
             },
-            onDismiss = { showScanner = false }
+            onDismiss = { scanTarget = null }
         )
     }
 }
@@ -898,7 +1313,7 @@ private fun StockAdjustmentDialog(
         StockMovementType.STOCK_IN to "إضافة مخزون (+)",
         StockMovementType.STOCK_OUT to "سحب مخزون (-)",
         StockMovementType.AUDIT_ADJUSTMENT to "تسوية جرد (الكمية الفعلية)",
-        StockMovementType.DAMAGED to "منتج تالف (-)"
+        StockMovementType.DAMAGED to "منتج تالف / هالك (-)"
     )
 
     AlertDialog(
@@ -983,46 +1398,13 @@ private fun AddBatchDialog(
                         }
                     }
                 }
-                OutlinedTextField(
-                    value = batchNo,
-                    onValueChange = { batchNo = it },
-                    label = { Text("رقم الدفعة (اختياري)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                OutlinedTextField(value = batchNo, onValueChange = { batchNo = it }, label = { Text("رقم الدفعة (اختياري)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = qtyText,
-                        onValueChange = { qtyText = it },
-                        label = { Text("الكمية") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = costText,
-                        onValueChange = { costText = it },
-                        label = { Text("التكلفة") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                    OutlinedTextField(value = qtyText, onValueChange = { qtyText = it }, label = { Text("الكمية") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = costText, onValueChange = { costText = it }, label = { Text("التكلفة") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(
-                    value = prodDateText,
-                    onValueChange = { prodDateText = it },
-                    label = { Text("تاريخ الإنتاج (YYYY-MM-DD اختياري)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = expDateText,
-                    onValueChange = { expDateText = it },
-                    label = { Text("تاريخ الانتهاء (YYYY-MM-DD) *") },
-                    placeholder = { Text("2027-06-30") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                OutlinedTextField(value = prodDateText, onValueChange = { prodDateText = it }, label = { Text("تاريخ الإنتاج (YYYY-MM-DD اختياري)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = expDateText, onValueChange = { expDateText = it }, label = { Text("تاريخ الانتهاء (YYYY-MM-DD) *") }, placeholder = { Text("2027-06-30") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
@@ -1032,11 +1414,161 @@ private fun AddBatchDialog(
                 val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
                 val expMillis = runCatching { sdf.parse(expDateText.trim())?.time }.getOrNull()
                     ?: (System.currentTimeMillis() + 90 * 86_400_000L)
-                val prodMillis = prodDateText.trim().takeIf { it.isNotEmpty() }?.let {
-                    runCatching { sdf.parse(it)?.time }.getOrNull()
-                }
+                val prodMillis = prodDateText.trim().takeIf { it.isNotEmpty() }?.let { runCatching { sdf.parse(it)?.time }.getOrNull() }
                 onSave(p.id, batchNo, prodMillis, expMillis, q, costText.toDoubleOrNull() ?: p.purchasePrice)
             }) { Text("حفظ الدفعة") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
+    )
+}
+
+@Composable
+private fun AddPromotionDialog(
+    products: List<ProductEntity>,
+    categories: List<CategoryEntity>,
+    onDismiss: () -> Unit,
+    onSave: (PromotionEntity) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var targetProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var targetCategory by remember { mutableStateOf<CategoryEntity?>(null) }
+    var discountType by remember { mutableStateOf(PromotionDiscountType.PERCENTAGE) }
+    var discountValue by remember { mutableStateOf("10") }
+    var minQty by remember { mutableStateOf("1") }
+    var prodMenu by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("إضافة عرض أو خصم تلقائي", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان العرض *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Box {
+                    val label = targetProduct?.name ?: targetCategory?.name?.let { "تصنيف: $it" } ?: "الكل (جميع المنتجات)"
+                    OutlinedButton(onClick = { prodMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("النطاق: $label")
+                    }
+                    DropdownMenu(expanded = prodMenu, onDismissRequest = { prodMenu = false }) {
+                        DropdownMenuItem(text = { Text("جميع المنتجات") }, onClick = {
+                            targetProduct = null; targetCategory = null; prodMenu = false
+                        })
+                        categories.forEach { cat ->
+                            DropdownMenuItem(text = { Text("تصنيف: ${cat.name}") }, onClick = {
+                                targetProduct = null; targetCategory = cat; prodMenu = false
+                            })
+                        }
+                        products.forEach { p ->
+                            DropdownMenuItem(text = { Text("منتج: ${p.name}") }, onClick = {
+                                targetProduct = p; targetCategory = null; prodMenu = false
+                            })
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = discountType == PromotionDiscountType.PERCENTAGE,
+                        onClick = { discountType = PromotionDiscountType.PERCENTAGE },
+                        label = { Text("نسبة %") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = discountType == PromotionDiscountType.FIXED_AMOUNT,
+                        onClick = { discountType = PromotionDiscountType.FIXED_AMOUNT },
+                        label = { Text("مبلغ ثابت") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = discountValue, onValueChange = { discountValue = it }, label = { Text("قيمة الخصم") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = minQty, onValueChange = { minQty = it }, label = { Text("أقل كمية") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = title.isNotBlank() && (discountValue.toDoubleOrNull() ?: 0.0) > 0.0,
+                onClick = {
+                    onSave(
+                        PromotionEntity(
+                            id = newUuid(),
+                            title = title.trim(),
+                            productId = targetProduct?.id,
+                            categoryId = targetCategory?.id,
+                            discountType = discountType,
+                            discountValue = discountValue.toDoubleOrNull() ?: 0.0,
+                            minQuantity = minQty.toDoubleOrNull() ?: 1.0
+                        )
+                    )
+                }
+            ) { Text("حفظ العرض") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
+    )
+}
+
+@Composable
+private fun StockAuditDialog(
+    products: List<ProductEntity>,
+    onDismiss: () -> Unit,
+    onApply: (title: String, lines: List<StockAuditLineInput>, notes: String) -> Unit
+) {
+    var title by remember { mutableStateOf("جرد مخزون ${FormatUtils.formatDate(System.currentTimeMillis())}") }
+    var notes by remember { mutableStateOf("") }
+    val countedMap = remember {
+        mutableStateMapOf<String, String>().apply {
+            products.forEach { put(it.id, FormatUtils.formatRawNumber(it.currentStock)) }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("جرد المخزون الشامل", fontWeight = FontWeight.Bold) },
+        text = {
+            LazyColumn(modifier = Modifier.height(380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("اسم الجرد") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("ملاحظات") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                }
+                items(products, key = { it.id }) { p ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(p.name, fontWeight = FontWeight.SemiBold)
+                            Text("المتوقع: ${FormatUtils.formatQty(p.currentStock)}", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedTextField(
+                            value = countedMap[p.id] ?: "",
+                            onValueChange = { countedMap[p.id] = it },
+                            label = { Text("الفعلي") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.width(100.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = products.isNotEmpty(),
+                onClick = {
+                    val lines = products.map { p ->
+                        val counted = countedMap[p.id]?.toDoubleOrNull() ?: p.currentStock
+                        StockAuditLineInput(
+                            productId = p.id,
+                            productName = p.name,
+                            expectedStock = p.currentStock,
+                            countedStock = counted,
+                            unitCost = p.purchasePrice
+                        )
+                    }
+                    onApply(title, lines, notes)
+                }
+            ) { Text("اعتماد الجرد") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
     )

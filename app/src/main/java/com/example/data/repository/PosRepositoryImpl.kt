@@ -3,6 +3,11 @@ package com.example.data.repository
 import androidx.room.withTransaction
 import com.example.core.datastore.SettingsDataStore
 import com.example.core.sync.newUuid
+import com.example.core.util.FinancialMath
+import com.example.core.util.FormatUtils
+import com.example.core.util.ScaleBarcodeParser
+import com.example.core.util.ScaleBarcodeRule
+import com.example.core.util.ScaleValueType
 import com.example.data.local.SouqiDatabase
 import com.example.data.local.entities.CashMovementEntity
 import com.example.data.local.entities.CashMovementType
@@ -10,9 +15,11 @@ import com.example.data.local.entities.ChangeLogEntity
 import com.example.data.local.entities.CustomerTransactionEntity
 import com.example.data.local.entities.CustomerTransactionType
 import com.example.data.local.entities.InvoiceStatus
+import com.example.data.local.entities.LocalLicenseStateEntity
 import com.example.data.local.entities.PaymentMethod
 import com.example.data.local.entities.ProductEntity
 import com.example.data.local.entities.ProductUnitConversionEntity
+import com.example.data.local.entities.PromotionEntity
 import com.example.data.local.entities.SaleInvoiceEntity
 import com.example.data.local.entities.SaleInvoiceItemEntity
 import com.example.data.local.entities.StockMovementEntity
@@ -20,10 +27,14 @@ import com.example.data.local.entities.StockMovementType
 import com.example.domain.model.BatchDeduction
 import com.example.domain.model.SaleCheckoutRequest
 import com.example.domain.model.SaleCompletionResult
+import com.example.domain.model.ScaleBarcodeParseOutcome
 import com.example.domain.repository.PosRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 class PosRepositoryImpl(
     private val db: SouqiDatabase,
@@ -34,6 +45,7 @@ class PosRepositoryImpl(
     private val inventoryDao = db.inventoryDao()
     private val partnerDao = db.partnerDao()
     private val catalogDao = db.catalogDao()
+    private val proDao = db.proFeaturesDao()
     private val json = Json { ignoreUnknownKeys = true }
 
     override fun observeRecentSales(limit: Int): Flow<List<SaleInvoiceEntity>> =
@@ -44,6 +56,15 @@ class PosRepositoryImpl(
 
     override fun observeSaleItems(invoiceId: String): Flow<List<SaleInvoiceItemEntity>> =
         transactionDao.observeSaleItemsForInvoice(invoiceId)
+
+    override fun observeQuickAccessProducts(): Flow<List<ProductEntity>> =
+        inventoryDao.observeQuickAccessProducts()
+
+    override fun observeActivePromotions(): Flow<List<PromotionEntity>> =
+        proDao.observeActivePromotions(System.currentTimeMillis())
+
+    override fun observeLocalLicenseState(): Flow<LocalLicenseStateEntity?> =
+        proDao.observeLocalLicenseState()
 
     override suspend fun getSaleWithItems(
         invoiceId: String
@@ -56,14 +77,87 @@ class PosRepositoryImpl(
     override suspend fun findProductByBarcode(
         barcode: String
     ): Pair<ProductEntity, ProductUnitConversionEntity?>? {
+        val outcome = resolveBarcodeOrScale(barcode) ?: return null
+        return outcome.product to outcome.conversion
+    }
+
+    override suspend fun resolveBarcodeOrScale(barcode: String): ScaleBarcodeParseOutcome? {
         val clean = barcode.trim()
         if (clean.isEmpty()) return null
+
+        // 1. Direct primary barcode on product
         val directProduct = inventoryDao.getProductByBarcode(clean)
-        if (directProduct != null) return directProduct to null
-        val conversion = inventoryDao.getConversionByBarcode(clean) ?: return null
-        val product = inventoryDao.getProductById(conversion.productId) ?: return null
+        if (directProduct != null) {
+            return ScaleBarcodeParseOutcome(product = directProduct)
+        }
+
+        // 2. Additional barcodes table (multiple barcodes per product)
+        val extraBarcode = proDao.getProductBarcodeByCode(clean)
+        if (extraBarcode != null) {
+            val product = inventoryDao.getProductById(extraBarcode.productId)
+            if (product != null && !product.isDeleted) {
+                return ScaleBarcodeParseOutcome(product = product)
+            }
+        }
+
+        // 3. Unit conversion barcode (e.g., carton/pack barcode)
+        val conversion = inventoryDao.getConversionByBarcode(clean)
+        if (conversion != null) {
+            val product = inventoryDao.getProductById(conversion.productId)
+            if (product != null && !product.isDeleted) {
+                return ScaleBarcodeParseOutcome(product = product, conversion = conversion)
+            }
+        }
+
+        // 4. Configurable Electronic Scale Barcode Rules
+        val scaleEnabled = settingsDataStore.settingsFlow.first().scaleBarcodeEnabled
+        if (!scaleEnabled) return null
+
+        val configs = proDao.getActiveScaleConfigs()
+        val rules = configs.map {
+            ScaleBarcodeRule(
+                id = it.id,
+                name = it.name,
+                prefix = it.prefix,
+                totalLength = it.totalLength,
+                itemCodeStart = it.itemCodeStart,
+                itemCodeLength = it.itemCodeLength,
+                valueType = it.valueType,
+                valueStart = it.valueStart,
+                valueLength = it.valueLength,
+                valueDivisor = it.valueDivisor,
+                isActive = it.isActive
+            )
+        }
+        val parsed = ScaleBarcodeParser.parse(clean, rules) ?: return null
+        val pluTrimmed = parsed.itemPluCode.trimStart('0').ifBlank { parsed.itemPluCode }
+
+        val product = inventoryDao.getProductByPluCode(parsed.itemPluCode)
+            ?: inventoryDao.getProductByPluCode(pluTrimmed)
+            ?: inventoryDao.getProductByBarcode(parsed.itemPluCode)
+            ?: inventoryDao.getProductByBarcode(pluTrimmed)
+            ?: return null
         if (product.isDeleted) return null
-        return product to conversion
+
+        val computedWeightGrams = when {
+            parsed.weightGrams != null -> parsed.weightGrams
+            parsed.embeddedTotalPrice != null && product.salePrice > 0.0 -> {
+                parsed.embeddedTotalPrice
+                    .multiply(BigDecimal(1000))
+                    .divide(BigDecimal.valueOf(product.salePrice), 0, RoundingMode.HALF_UP)
+                    .toLong()
+                    .coerceAtLeast(1L)
+            }
+            else -> null
+        }
+
+        return ScaleBarcodeParseOutcome(
+            product = product,
+            conversion = null,
+            parsedScale = parsed,
+            weightGrams = computedWeightGrams,
+            embeddedTotalPrice = parsed.embeddedTotalPrice?.toDouble()
+        )
     }
 
     override suspend fun completeSale(request: SaleCheckoutRequest): Result<SaleCompletionResult> {
@@ -79,7 +173,6 @@ class PosRepositoryImpl(
             val now = System.currentTimeMillis()
 
             db.withTransaction {
-                // Guard against duplicate stock deduction when re-processing the same invoice ID
                 val existing = transactionDao.getSaleInvoiceById(request.invoiceId)
                 if (existing != null && existing.isProcessed) {
                     val existingItems = transactionDao.getSaleItemsForInvoice(existing.id)
@@ -88,24 +181,35 @@ class PosRepositoryImpl(
 
                 val invoiceNumber = transactionDao.getMaxSaleInvoiceNumber() + 1L
                 val builtItems = mutableListOf<SaleInvoiceItemEntity>()
-                var subtotal = 0.0
-                var totalCogs = 0.0
+                var subtotalBd = BigDecimal.ZERO
+                var totalCogsBd = BigDecimal.ZERO
+                var totalPromoDiscountBd = BigDecimal.ZERO
+                val summaryParts = mutableListOf<String>()
 
                 for (draft in request.items) {
-                    require(draft.quantity > 0.0) { "الكمية يجب أن تكون أكبر من صفر" }
+                    require(draft.quantity > 0.0 || draft.weightGrams > 0L) {
+                        "الكمية أو الوزن يجب أن يكون أكبر من صفر"
+                    }
                     val product = inventoryDao.getProductById(draft.product.id)
                         ?: error("المنتج غير موجود: ${draft.product.name}")
 
-                    val baseQtyNeeded = draft.quantity * draft.conversionFactor
+                    val baseQtyNeeded = draft.baseQuantity
+                    val deltaIntUnits = when {
+                        draft.isWeighted && draft.weightGrams > 0L &&
+                            product.baseUnitId in setOf("unit-kg", "unit-liter") -> draft.weightGrams
+                        product.baseUnitId in setOf("unit-kg", "unit-liter") ->
+                            FinancialMath.kgToGrams(baseQtyNeeded)
+                        else -> Math.round(baseQtyNeeded)
+                    }
+
                     val allAvailableBatches = inventoryDao.getAvailableBatchesFefo(product.id)
-                    // Prefer non-expired batches closest to expiry (FEFO), then expired if unavoidable
                     val sortedBatches = allAvailableBatches.sortedWith(
                         compareBy<com.example.data.local.entities.ProductBatchEntity> { it.expiryDate <= now }
                             .thenBy { it.expiryDate }
                     )
 
                     var remainingToDeduct = baseQtyNeeded
-                    var itemBaseCost = 0.0
+                    var itemBaseCostBd = BigDecimal.ZERO
                     val batchDeductions = mutableListOf<BatchDeduction>()
 
                     for (batch in sortedBatches) {
@@ -113,7 +217,9 @@ class PosRepositoryImpl(
                         val take = minOf(remainingToDeduct, batch.remainingQuantity)
                         if (take > 0.0) {
                             inventoryDao.adjustBatchRemaining(batch.id, -take, now)
-                            itemBaseCost += take * batch.costPricePerBaseUnit
+                            itemBaseCostBd = itemBaseCostBd.add(
+                                BigDecimal.valueOf(take).multiply(BigDecimal.valueOf(batch.costPricePerBaseUnit))
+                            )
                             batchDeductions.add(
                                 BatchDeduction(
                                     batchId = batch.id,
@@ -126,17 +232,38 @@ class PosRepositoryImpl(
                     }
 
                     if (remainingToDeduct > 0.000001) {
-                        itemBaseCost += remainingToDeduct * product.purchasePrice
+                        itemBaseCostBd = itemBaseCostBd.add(
+                            BigDecimal.valueOf(remainingToDeduct).multiply(BigDecimal.valueOf(product.purchasePrice))
+                        )
                     }
 
-                    val actualCostPerBase = if (baseQtyNeeded > 0.0) itemBaseCost / baseQtyNeeded else product.purchasePrice
-                    val unitCostAtSale = actualCostPerBase * draft.conversionFactor
+                    val itemBaseCost = FinancialMath.roundMoney(itemBaseCostBd, 4).toDouble()
+                    val actualCostPerBase = if (baseQtyNeeded > 0.0) {
+                        itemBaseCostBd.divide(BigDecimal.valueOf(baseQtyNeeded), 4, RoundingMode.HALF_UP).toDouble()
+                    } else product.purchasePrice
+                    val unitCostAtSale = FinancialMath.roundMoney(
+                        BigDecimal.valueOf(actualCostPerBase).multiply(BigDecimal.valueOf(draft.conversionFactor)),
+                        4
+                    ).toDouble()
+
                     val lineTotal = draft.lineTotal
+                    subtotalBd = subtotalBd.add(BigDecimal.valueOf(lineTotal))
+                    totalCogsBd = totalCogsBd.add(BigDecimal.valueOf(itemBaseCost))
+                    totalPromoDiscountBd = totalPromoDiscountBd.add(BigDecimal.valueOf(draft.promotionDiscount))
 
-                    subtotal += lineTotal
-                    totalCogs += itemBaseCost
+                    inventoryDao.adjustProductStockWithInt(
+                        productId = product.id,
+                        delta = -baseQtyNeeded,
+                        deltaIntUnits = -deltaIntUnits,
+                        now = now
+                    )
 
-                    inventoryDao.adjustProductStock(product.id, -baseQtyNeeded, now)
+                    val qtyDesc = if (draft.isWeighted && draft.weightGrams > 0L) {
+                        FormatUtils.formatWeightDisplay(draft.weightGrams, product.baseUnitId in setOf("unit-liter", "unit-ml"))
+                    } else {
+                        "${FormatUtils.formatRawNumber(draft.quantity)} ${draft.unitName}"
+                    }
+                    summaryParts.add("${product.name} ($qtyDesc) ${FormatUtils.formatRawNumber(lineTotal)}")
 
                     inventoryDao.insertMovement(
                         StockMovementEntity(
@@ -147,7 +274,7 @@ class PosRepositoryImpl(
                             quantityDelta = -baseQtyNeeded,
                             unitCostAtTime = actualCostPerBase,
                             referenceId = request.invoiceId,
-                            notes = "فاتورة بيع #$invoiceNumber (${draft.quantity} ${draft.unitName})",
+                            notes = "فاتورة بيع #$invoiceNumber ($qtyDesc)",
                             createdAt = now,
                             updatedAt = now,
                             deviceId = deviceId
@@ -170,13 +297,20 @@ class PosRepositoryImpl(
                             itemDiscount = draft.itemDiscount,
                             lineTotal = lineTotal,
                             returnedQuantity = 0.0,
-                            batchDeductionsJson = json.encodeToString(batchDeductions)
+                            batchDeductionsJson = json.encodeToString(batchDeductions),
+                            isWeighted = draft.isWeighted,
+                            weightGrams = draft.weightGrams,
+                            priceMode = draft.priceMode,
+                            promotionId = draft.promotionId
                         )
                     )
                 }
 
+                val subtotal = FinancialMath.roundMoney(subtotalBd).toDouble()
                 val discount = request.invoiceDiscount.coerceIn(0.0, subtotal)
-                val totalAmount = (subtotal - discount).coerceAtLeast(0.0)
+                val totalAmount = FinancialMath.subtractMoney(subtotal, discount).coerceAtLeast(0.0)
+                val totalCogs = FinancialMath.roundMoney(totalCogsBd, 4).toDouble()
+                val totalPromoDiscount = FinancialMath.roundMoney(totalPromoDiscountBd).toDouble()
 
                 val paidAmount: Double
                 val remainingDebt: Double
@@ -189,11 +323,11 @@ class PosRepositoryImpl(
                         }
                         paidAmount = totalAmount
                         remainingDebt = 0.0
-                        changeReturned = (request.cashTendered - totalAmount).coerceAtLeast(0.0)
+                        changeReturned = FinancialMath.subtractMoney(request.cashTendered, totalAmount).coerceAtLeast(0.0)
                     }
                     PaymentMethod.PARTIAL -> {
                         paidAmount = request.cashTendered.coerceIn(0.0, totalAmount)
-                        remainingDebt = (totalAmount - paidAmount).coerceAtLeast(0.0)
+                        remainingDebt = FinancialMath.subtractMoney(totalAmount, paidAmount).coerceAtLeast(0.0)
                         changeReturned = 0.0
                     }
                     PaymentMethod.CREDIT -> {
@@ -225,23 +359,25 @@ class PosRepositoryImpl(
                     notes = request.notes,
                     createdAt = now,
                     updatedAt = now,
-                    deviceId = deviceId
+                    deviceId = deviceId,
+                    priceMode = request.priceMode,
+                    promotionDiscount = totalPromoDiscount
                 )
 
                 transactionDao.insertSaleInvoice(invoice)
                 transactionDao.insertSaleItems(builtItems)
 
-                // Update customer ledger and debt
                 if (customer != null) {
-                    val newBalance = customer.currentDebt + remainingDebt
+                    val newBalance = FinancialMath.addMoney(customer.currentDebt, remainingDebt)
                     partnerDao.updateCustomer(
                         customer.copy(
-                            totalPurchases = customer.totalPurchases + totalAmount,
+                            totalPurchases = FinancialMath.addMoney(customer.totalPurchases, totalAmount),
                             currentDebt = newBalance,
                             updatedAt = now
                         )
                     )
                     if (remainingDebt > 0.0001) {
+                        val ledgerItemsText = "${summaryParts.joinToString(" • ")} = ${FormatUtils.formatRawNumber(totalAmount)}"
                         partnerDao.insertCustomerTransaction(
                             CustomerTransactionEntity(
                                 id = newUuid(),
@@ -252,13 +388,16 @@ class PosRepositoryImpl(
                                 referenceId = invoice.id,
                                 notes = "دين فاتورة #$invoiceNumber",
                                 createdAt = now,
-                                deviceId = deviceId
+                                deviceId = deviceId,
+                                paidAmount = 0.0,
+                                remainingAmount = remainingDebt,
+                                itemsSummary = ledgerItemsText,
+                                updatedAt = now
                             )
                         )
                     }
                 }
 
-                // Separate credit sales from actual cash receipts!
                 if (paidAmount > 0.0001) {
                     val openShift = transactionDao.getOpenShift()
                     transactionDao.insertCashMovement(
@@ -277,10 +416,24 @@ class PosRepositoryImpl(
                     if (openShift != null) {
                         transactionDao.updateShift(
                             openShift.copy(
-                                expectedCashBalance = openShift.expectedCashBalance + paidAmount
+                                expectedCashBalance = FinancialMath.addMoney(openShift.expectedCashBalance, paidAmount)
                             )
                         )
                     }
+                }
+
+                // Increment non-blocking local sales counter for future licensing architecture
+                if (proDao.getLocalLicenseState() == null) {
+                    proDao.upsertLocalLicenseState(
+                        LocalLicenseStateEntity(
+                            storeId = deviceId.take(12),
+                            deviceId = deviceId,
+                            freeSalesCount = 1,
+                            updatedAt = now
+                        )
+                    )
+                } else {
+                    proDao.incrementSalesCounter(now)
                 }
 
                 catalogDao.insertChangeLog(
@@ -335,14 +488,18 @@ class PosRepositoryImpl(
                     val actualReturnQty = minOf(reqReturnQty, maxReturnable)
                     val returnRatioOfItem = actualReturnQty / item.quantitySold
                     val returnBaseQty = actualReturnQty * item.conversionFactor
-                    val itemRefundNet = (item.lineTotal * returnRatioOfItem) * discountRatio
+                    val itemRefundNet = FinancialMath.roundMoneyDouble((item.lineTotal * returnRatioOfItem) * discountRatio)
                     val itemCostReturned = item.unitCostAtSale * actualReturnQty
 
-                    totalRefundValue += itemRefundNet
+                    totalRefundValue = FinancialMath.addMoney(totalRefundValue, itemRefundNet)
                     totalReturnedCogs += itemCostReturned
 
-                    // Restore stock and batches
-                    inventoryDao.adjustProductStock(item.productId, returnBaseQty, now)
+                    val prod = inventoryDao.getProductById(item.productId)
+                    val deltaInt = if (prod?.baseUnitId in setOf("unit-kg", "unit-liter")) {
+                        FinancialMath.kgToGrams(returnBaseQty)
+                    } else Math.round(returnBaseQty)
+
+                    inventoryDao.adjustProductStockWithInt(item.productId, returnBaseQty, deltaInt, now)
                     val deductions = runCatching {
                         json.decodeFromString<List<BatchDeduction>>(item.batchDeductionsJson)
                     }.getOrDefault(emptyList())
@@ -379,14 +536,13 @@ class PosRepositoryImpl(
                 val updatedItems = transactionDao.getSaleItemsForInvoice(invoiceId)
                 val allReturned = updatedItems.all { it.returnedQuantity + 0.0001 >= it.quantitySold }
 
-                // Adjust invoice totals so profit & sales reports reflect exact net values
-                val newTotalAmount = (invoice.totalAmount - totalRefundValue).coerceAtLeast(0.0)
+                val newTotalAmount = FinancialMath.subtractMoney(invoice.totalAmount, totalRefundValue).coerceAtLeast(0.0)
                 val newCogs = (invoice.totalCostOfGoodsSold - totalReturnedCogs).coerceAtLeast(0.0)
 
                 val debtReduction = minOf(invoice.remainingDebt, totalRefundValue)
-                val cashRefundPortion = (totalRefundValue - debtReduction).coerceAtLeast(0.0)
-                val newRemainingDebt = (invoice.remainingDebt - debtReduction).coerceAtLeast(0.0)
-                val newPaidAmount = (invoice.paidAmount - cashRefundPortion).coerceAtLeast(0.0)
+                val cashRefundPortion = FinancialMath.subtractMoney(totalRefundValue, debtReduction).coerceAtLeast(0.0)
+                val newRemainingDebt = FinancialMath.subtractMoney(invoice.remainingDebt, debtReduction).coerceAtLeast(0.0)
+                val newPaidAmount = FinancialMath.subtractMoney(invoice.paidAmount, cashRefundPortion).coerceAtLeast(0.0)
 
                 transactionDao.updateSaleInvoice(
                     invoice.copy(
@@ -399,14 +555,13 @@ class PosRepositoryImpl(
                     )
                 )
 
-                // Adjust customer balance if linked
                 if (invoice.customerId != null) {
                     val customer = partnerDao.getCustomerById(invoice.customerId)
                     if (customer != null) {
-                        val newCustDebt = (customer.currentDebt - debtReduction).coerceAtLeast(0.0)
+                        val newCustDebt = FinancialMath.subtractMoney(customer.currentDebt, debtReduction).coerceAtLeast(0.0)
                         partnerDao.updateCustomer(
                             customer.copy(
-                                totalPurchases = (customer.totalPurchases - totalRefundValue).coerceAtLeast(0.0),
+                                totalPurchases = FinancialMath.subtractMoney(customer.totalPurchases, totalRefundValue).coerceAtLeast(0.0),
                                 currentDebt = newCustDebt,
                                 updatedAt = now
                             )
@@ -422,14 +577,16 @@ class PosRepositoryImpl(
                                     referenceId = invoice.id,
                                     notes = "خصم دين مقابل مرتجع فاتورة #${invoice.invoiceNumber}",
                                     createdAt = now,
-                                    deviceId = deviceId
+                                    deviceId = deviceId,
+                                    paidAmount = debtReduction,
+                                    remainingAmount = 0.0,
+                                    updatedAt = now
                                 )
                             )
                         }
                     }
                 }
 
-                // Record cash refund if paid back from drawer
                 if (refundCashFromDrawer && cashRefundPortion > 0.0001) {
                     val openShift = transactionDao.getOpenShift()
                     transactionDao.insertCashMovement(
@@ -448,7 +605,7 @@ class PosRepositoryImpl(
                     if (openShift != null) {
                         transactionDao.updateShift(
                             openShift.copy(
-                                expectedCashBalance = openShift.expectedCashBalance - cashRefundPortion
+                                expectedCashBalance = FinancialMath.subtractMoney(openShift.expectedCashBalance, cashRefundPortion)
                             )
                         )
                     }

@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -15,13 +16,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,12 +50,28 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.datastore.PrinterConnectionType
+import com.example.core.datastore.StoreSettings
+import com.example.core.printing.InvoicePrintAdapter
+import com.example.core.printing.PdfInvoiceGenerator
 import com.example.core.util.FormatUtils
+import com.example.core.util.WhatsAppHelper
+import com.example.data.local.entities.SaleInvoiceEntity
+import com.example.data.local.entities.SaleInvoiceItemEntity
 import com.example.domain.model.SalesChartPoint
+import com.example.ui.theme.AlertRed
+import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.WhatsAppGreenDark
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SouqiStatCard(
@@ -48,7 +84,7 @@ fun SouqiStatCard(
     onClick: (() -> Unit)? = null
 ) {
     val containerColor = MaterialTheme.colorScheme.surface
-    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     val content: @Composable () -> Unit = {
         Column(
             modifier = Modifier
@@ -71,9 +107,9 @@ fun SouqiStatCard(
                 )
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(accentColor.copy(alpha = 0.14f)),
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(accentColor.copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -130,7 +166,7 @@ fun StatusPill(
 ) {
     Surface(
         modifier = modifier,
-        color = color.copy(alpha = 0.14f),
+        color = color.copy(alpha = 0.12f),
         shape = RoundedCornerShape(50)
     ) {
         Text(
@@ -161,14 +197,14 @@ fun EmptyStatePanel(
             modifier = Modifier
                 .size(64.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
+                .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(30.dp)
             )
         }
         Spacer(modifier = Modifier.height(12.dp))
@@ -188,6 +224,197 @@ fun EmptyStatePanel(
     }
 }
 
+/**
+ * Clean, distraction-free Invoice Send & Print Dialog shared between POS Checkout and Invoice Details.
+ */
+@Composable
+fun SendInvoiceWhatsAppDialog(
+    invoice: SaleInvoiceEntity,
+    items: List<SaleInvoiceItemEntity>,
+    initialPhone: String,
+    settings: StoreSettings,
+    systemPrintAdapter: InvoicePrintAdapter,
+    bluetoothPrintAdapter: InvoicePrintAdapter,
+    primaryDismissLabel: String = "فاتورة جديدة",
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val rate = if (invoice.exchangeRateAtSale > 0) invoice.exchangeRateAtSale else 1.0
+    var phoneInput by remember(invoice.id) { mutableStateOf(initialPhone) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = EmeraldSuccess,
+                modifier = Modifier.size(40.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "إرسال الفاتورة #${invoice.invoiceNumber}",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("الإجمالي", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                FormatUtils.formatMoney(invoice.totalAmount / rate, invoice.currencyCode),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("المدفوع", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(FormatUtils.formatMoney(invoice.paidAmount / rate, invoice.currencyCode))
+                        }
+                        if (invoice.changeReturned > 0.005) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("الباقي للزبون", color = EmeraldSuccess)
+                                Text(
+                                    FormatUtils.formatMoney(invoice.changeReturned / rate, invoice.currencyCode),
+                                    color = EmeraldSuccess,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (invoice.remainingDebt > 0.005) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("المتبقي ذمة", color = AlertRed)
+                                Text(
+                                    FormatUtils.formatMoney(invoice.remainingDebt / rate, invoice.currencyCode),
+                                    color = AlertRed,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                OutlinedTextField(
+                    value = phoneInput,
+                    onValueChange = { phoneInput = it },
+                    label = { Text("رقم هاتف الزبون (${settings.defaultCountryCode})") },
+                    placeholder = { Text("09XXXXXXXX") },
+                    leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("whatsapp_phone_input")
+                )
+
+                Button(
+                    onClick = {
+                        val msg = WhatsAppHelper.formatInvoiceWhatsAppMessage(
+                            invoice = invoice,
+                            items = items,
+                            settings = settings,
+                            currencySymbol = invoice.currencyCode
+                        )
+                        val openedWa = WhatsAppHelper.openWhatsAppOrShareFallback(
+                            context = context,
+                            rawPhone = phoneInput,
+                            defaultCountryCode = settings.defaultCountryCode,
+                            message = msg
+                        )
+                        if (!openedWa) {
+                            Toast.makeText(context, "تم فتح المشاركة النصية لعدم توفر واتساب أو رقم صالح", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = WhatsAppGreenDark,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("send_whatsapp_invoice_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("إرسال عبر واتساب", fontWeight = FontWeight.Bold)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val adapter = if (settings.printerConnectionType == PrinterConnectionType.BLUETOOTH) {
+                                    bluetoothPrintAdapter
+                                } else {
+                                    systemPrintAdapter
+                                }
+                                adapter.printInvoice(context, invoice, items, settings)
+                                    .onFailure {
+                                        Toast.makeText(context, it.message ?: "تعذر الطباعة", Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("طباعة")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val file = withContext(Dispatchers.IO) {
+                                    PdfInvoiceGenerator.generatePdf(context, invoice, items, settings)
+                                }
+                                PdfInvoiceGenerator.sharePdf(context, file)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("PDF")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("pos_new_invoice_after_sale_button")
+            ) {
+                Text(primaryDismissLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("إغلاق")
+            }
+        }
+    )
+}
+
 @Composable
 fun SalesBarChart(
     points: List<SalesChartPoint>,
@@ -198,7 +425,7 @@ fun SalesBarChart(
     val maxVal = points.maxOf { maxOf(it.totalSales, it.netProfit, 1.0) }
     val primaryColor = MaterialTheme.colorScheme.primary
     val profitColor = MaterialTheme.colorScheme.secondary
-    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    val gridColor = MaterialTheme.colorScheme.outline
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -227,7 +454,6 @@ fun SalesBarChart(
             val barWidth = (groupWidth * 0.28f).coerceIn(8f, 34f)
             val gap = barWidth * 0.25f
 
-            // Horizontal reference lines
             for (i in 0..2) {
                 val y = size.height * (i / 2f)
                 drawLine(

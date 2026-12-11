@@ -19,6 +19,11 @@ enum class InvoiceStatus {
     RETURNED
 }
 
+enum class PriceMode(val labelAr: String) {
+    RETAIL("تجزئة"),
+    WHOLESALE("جملة")
+}
+
 @Entity(
     tableName = "sale_invoices",
     foreignKeys = [
@@ -55,7 +60,10 @@ data class SaleInvoiceEntity(
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val deviceId: String = "local"
+    val deviceId: String = "local",
+    // v2 Pro fields
+    val priceMode: PriceMode = PriceMode.RETAIL,
+    val promotionDiscount: Double = 0.0
 )
 
 @Entity(
@@ -91,7 +99,12 @@ data class SaleInvoiceItemEntity(
     val itemDiscount: Double = 0.0,
     val lineTotal: Double,
     val returnedQuantity: Double = 0.0,
-    val batchDeductionsJson: String = "[]"
+    val batchDeductionsJson: String = "[]",
+    // v2 Pro fields
+    val isWeighted: Boolean = false,
+    val weightGrams: Long = 0L,
+    val priceMode: PriceMode = PriceMode.RETAIL,
+    val promotionId: String? = null
 )
 
 @Entity(

@@ -8,9 +8,11 @@ import kotlinx.serialization.Serializable
 @Serializable data object PartnersRoute
 @Serializable data object MoreRoute
 
+@Serializable data object DebtLedgerRoute
 @Serializable data object InvoicesHistoryRoute
 @Serializable data object CashDrawerRoute
 @Serializable data object ReportsRoute
 @Serializable data object CurrenciesRoute
 @Serializable data object SettingsRoute
 @Serializable data object BackupRoute
+@Serializable data object LicenseRoute

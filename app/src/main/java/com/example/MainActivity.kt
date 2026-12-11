@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -44,8 +45,10 @@ import com.example.ui.navigation.BackupRoute
 import com.example.ui.navigation.CashDrawerRoute
 import com.example.ui.navigation.CurrenciesRoute
 import com.example.ui.navigation.DashboardRoute
+import com.example.ui.navigation.DebtLedgerRoute
 import com.example.ui.navigation.InventoryRoute
 import com.example.ui.navigation.InvoicesHistoryRoute
+import com.example.ui.navigation.LicenseRoute
 import com.example.ui.navigation.MoreRoute
 import com.example.ui.navigation.PartnersRoute
 import com.example.ui.navigation.PosRoute
@@ -55,8 +58,10 @@ import com.example.ui.screens.BackupScreen
 import com.example.ui.screens.CashDrawerScreen
 import com.example.ui.screens.CurrenciesScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DebtLedgerScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.InvoicesHistoryScreen
+import com.example.ui.screens.LicenseScreen
 import com.example.ui.screens.MoreHubScreen
 import com.example.ui.screens.PartnersScreen
 import com.example.ui.screens.PosScreen
@@ -110,6 +115,7 @@ fun SouqiMainApp(container: AppContainer) {
     val settingsBackupVm: SettingsBackupViewModel = viewModel(factory = factory)
 
     val settings by settingsBackupVm.settings.collectAsStateWithLifecycle()
+    val customers by partnersVm.customers.collectAsStateWithLifecycle()
 
     val topDestinations = listOf(
         TopLevelNavItem("الرئيسية", Icons.Default.Dashboard, DashboardRoute, "nav_dashboard"),
@@ -150,23 +156,29 @@ fun SouqiMainApp(container: AppContainer) {
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 if (!useRail && isTopLevel) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        topDestinations.forEach { item ->
-                            val selected = when (item.route) {
-                                is DashboardRoute -> currentDest?.hasRoute<DashboardRoute>() == true
-                                is PosRoute -> currentDest?.hasRoute<PosRoute>() == true
-                                is InventoryRoute -> currentDest?.hasRoute<InventoryRoute>() == true
-                                is PartnersRoute -> currentDest?.hasRoute<PartnersRoute>() == true
-                                is MoreRoute -> currentDest?.hasRoute<MoreRoute>() == true
-                                else -> false
+                    androidx.compose.foundation.layout.Column {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp
+                        ) {
+                            topDestinations.forEach { item ->
+                                val selected = when (item.route) {
+                                    is DashboardRoute -> currentDest?.hasRoute<DashboardRoute>() == true
+                                    is PosRoute -> currentDest?.hasRoute<PosRoute>() == true
+                                    is InventoryRoute -> currentDest?.hasRoute<InventoryRoute>() == true
+                                    is PartnersRoute -> currentDest?.hasRoute<PartnersRoute>() == true
+                                    is MoreRoute -> currentDest?.hasRoute<MoreRoute>() == true
+                                    else -> false
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTopLevel(item.route) },
+                                    icon = { Icon(item.icon, contentDescription = item.label) },
+                                    label = { Text(item.label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
+                                    modifier = Modifier.testTag(item.testTag)
+                                )
                             }
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTopLevel(item.route) },
-                                icon = { Icon(item.icon, contentDescription = item.label) },
-                                label = { Text(item.label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
-                                modifier = Modifier.testTag(item.testTag)
-                            )
                         }
                     }
                 }
@@ -213,6 +225,7 @@ fun SouqiMainApp(container: AppContainer) {
                             onOpenPos = { navigateTopLevel(PosRoute) },
                             onOpenInventory = { navigateTopLevel(InventoryRoute) },
                             onOpenPartners = { navigateTopLevel(PartnersRoute) },
+                            onOpenDebtLedger = { navController.navigate(DebtLedgerRoute) },
                             onOpenCashDrawer = { navController.navigate(CashDrawerRoute) },
                             onOpenInvoicesHistory = { navController.navigate(InvoicesHistoryRoute) }
                         )
@@ -228,17 +241,28 @@ fun SouqiMainApp(container: AppContainer) {
                         InventoryScreen(viewModel = inventoryVm)
                     }
                     composable<PartnersRoute> {
-                        PartnersScreen(viewModel = partnersVm)
+                        PartnersScreen(
+                            viewModel = partnersVm,
+                            onOpenDebtLedger = { navController.navigate(DebtLedgerRoute) }
+                        )
                     }
                     composable<MoreRoute> {
                         MoreHubScreen(
                             settingsViewModel = settingsBackupVm,
+                            onOpenDebtLedger = { navController.navigate(DebtLedgerRoute) },
                             onOpenCashDrawer = { navController.navigate(CashDrawerRoute) },
                             onOpenInvoices = { navController.navigate(InvoicesHistoryRoute) },
                             onOpenReports = { navController.navigate(ReportsRoute) },
                             onOpenCurrencies = { navController.navigate(CurrenciesRoute) },
                             onOpenBackup = { navController.navigate(BackupRoute) },
-                            onOpenSettings = { navController.navigate(SettingsRoute) }
+                            onOpenSettings = { navController.navigate(SettingsRoute) },
+                            onOpenLicense = { navController.navigate(LicenseRoute) }
+                        )
+                    }
+                    composable<DebtLedgerRoute> {
+                        DebtLedgerScreen(
+                            viewModel = partnersVm,
+                            onBack = { navController.popBackStack() }
                         )
                     }
                     composable<CashDrawerRoute> {
@@ -250,6 +274,7 @@ fun SouqiMainApp(container: AppContainer) {
                     composable<InvoicesHistoryRoute> {
                         InvoicesHistoryScreen(
                             viewModel = cashReportVm,
+                            customers = customers,
                             settings = settings,
                             systemPrintAdapter = container.systemPrintAdapter,
                             bluetoothPrintAdapter = container.bluetoothPrintAdapter,
@@ -276,6 +301,12 @@ fun SouqiMainApp(container: AppContainer) {
                     }
                     composable<BackupRoute> {
                         BackupScreen(
+                            viewModel = settingsBackupVm,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable<LicenseRoute> {
+                        LicenseScreen(
                             viewModel = settingsBackupVm,
                             onBack = { navController.popBackStack() }
                         )

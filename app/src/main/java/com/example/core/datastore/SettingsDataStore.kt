@@ -49,8 +49,12 @@ data class StoreSettings(
     val lowStockAlertEnabled: Boolean = true,
     val expiryAlertDays: Int = 14,
     val languageCode: String = "ar",
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val deviceId: String = ""
+    val themeMode: ThemeMode = ThemeMode.LIGHT,
+    val deviceId: String = "",
+    val barcodeSoundEnabled: Boolean = true,
+    val barcodeVibrationEnabled: Boolean = true,
+    val defaultCountryCode: String = "+963",
+    val scaleBarcodeEnabled: Boolean = true
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -73,6 +77,10 @@ class SettingsDataStore(private val context: Context) {
         val LANGUAGE_CODE = stringPreferencesKey("language_code")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DEVICE_ID = stringPreferencesKey("device_id")
+        val BARCODE_SOUND = booleanPreferencesKey("barcode_sound_enabled")
+        val BARCODE_VIBRATION = booleanPreferencesKey("barcode_vibration_enabled")
+        val DEFAULT_COUNTRY_CODE = stringPreferencesKey("default_country_code")
+        val SCALE_BARCODE_ENABLED = booleanPreferencesKey("scale_barcode_enabled")
     }
 
     val settingsFlow: Flow<StoreSettings> = context.dataStore.data.map { prefs ->
@@ -99,8 +107,12 @@ class SettingsDataStore(private val context: Context) {
             languageCode = prefs[Keys.LANGUAGE_CODE] ?: "ar",
             themeMode = prefs[Keys.THEME_MODE]
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
-                ?: ThemeMode.SYSTEM,
-            deviceId = prefs[Keys.DEVICE_ID] ?: ""
+                ?: ThemeMode.LIGHT,
+            deviceId = prefs[Keys.DEVICE_ID] ?: "",
+            barcodeSoundEnabled = prefs[Keys.BARCODE_SOUND] ?: true,
+            barcodeVibrationEnabled = prefs[Keys.BARCODE_VIBRATION] ?: true,
+            defaultCountryCode = prefs[Keys.DEFAULT_COUNTRY_CODE] ?: "+963",
+            scaleBarcodeEnabled = prefs[Keys.SCALE_BARCODE_ENABLED] ?: true
         )
     }
 
@@ -159,6 +171,23 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.EXPIRY_ALERT_DAYS] = expiryAlertDays.coerceIn(1, 365)
             prefs[Keys.LANGUAGE_CODE] = languageCode
             prefs[Keys.THEME_MODE] = themeMode.name
+        }
+    }
+
+    suspend fun updateScannerAndWhatsAppSettings(
+        barcodeSoundEnabled: Boolean,
+        barcodeVibrationEnabled: Boolean,
+        defaultCountryCode: String,
+        scaleBarcodeEnabled: Boolean
+    ) {
+        val cleanCode = defaultCountryCode.trim().let {
+            if (it.isBlank()) "+963" else if (it.startsWith("+")) it else "+$it"
+        }
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BARCODE_SOUND] = barcodeSoundEnabled
+            prefs[Keys.BARCODE_VIBRATION] = barcodeVibrationEnabled
+            prefs[Keys.DEFAULT_COUNTRY_CODE] = cleanCode
+            prefs[Keys.SCALE_BARCODE_ENABLED] = scaleBarcodeEnabled
         }
     }
 }

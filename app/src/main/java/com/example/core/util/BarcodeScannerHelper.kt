@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,7 +66,7 @@ import java.util.concurrent.Executors
 
 /**
  * Supports Bluetooth and USB HID barcode scanners acting as a hardware keyboard.
- * Buffers rapid ASCII characters and dispatches when Enter is received.
+ * Includes cooldown deduplication to prevent double-fires on bouncy triggers.
  */
 @Composable
 fun Modifier.hardwareBarcodeScanner(
@@ -72,7 +74,9 @@ fun Modifier.hardwareBarcodeScanner(
     onBarcodeScanned: (String) -> Unit
 ): Modifier {
     val buffer = remember { StringBuilder() }
-    var lastCharTime by remember { mutableStateOf(0L) }
+    var lastCharTime by remember { mutableLongStateOf(0L) }
+    var lastScannedCode by remember { mutableStateOf("") }
+    var lastScannedAt by remember { mutableLongStateOf(0L) }
 
     return this.onPreviewKeyEvent { keyEvent ->
         if (!enabled || keyEvent.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
@@ -87,8 +91,14 @@ fun Modifier.hardwareBarcodeScanner(
                 val scanned = buffer.toString().trim()
                 buffer.clear()
                 if (scanned.length >= 4) {
-                    onBarcodeScanned(scanned)
-                    true
+                    if (scanned == lastScannedCode && now - lastScannedAt < 350L) {
+                        true
+                    } else {
+                        lastScannedCode = scanned
+                        lastScannedAt = now
+                        onBarcodeScanned(scanned)
+                        true
+                    }
                 } else {
                     false
                 }
@@ -107,6 +117,7 @@ fun Modifier.hardwareBarcodeScanner(
 
 @Composable
 fun BarcodeScannerDialog(
+    allowContinuousMode: Boolean = true,
     onBarcodeDetected: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -117,6 +128,7 @@ fun BarcodeScannerDialog(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var continuousMode by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -137,7 +149,7 @@ fun BarcodeScannerDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .height(480.dp)
+                .height(500.dp)
                 .clip(RoundedCornerShape(24.dp)),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 8.dp
@@ -180,26 +192,55 @@ fun BarcodeScannerDialog(
                 }
 
                 if (hasCameraPermission) {
+                    if (allowContinuousMode) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = !continuousMode,
+                                onClick = { continuousMode = false },
+                                label = { Text("مسح لمرة واحدة") }
+                            )
+                            FilterChip(
+                                selected = continuousMode,
+                                onClick = { continuousMode = true },
+                                label = { Text("مسح متواصل للسلة") }
+                            )
+                        }
+                    }
+
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         CameraBarcodePreview(
+                            continuousMode = continuousMode,
                             onBarcodeDetected = { code ->
                                 onBarcodeDetected(code)
+                                if (!continuousMode) {
+                                    onDismiss()
+                                }
                             }
                         )
                         Box(
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .size(width = 240.dp, height = 140.dp)
+                                .size(width = 250.dp, height = 145.dp)
                                 .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
                         )
                         Text(
-                            text = "وجّه الكاميرا نحو الباركود للمسح التلقائي",
+                            text = if (continuousMode) {
+                                "الوضع المتواصل: امسح عدة منتجات متتالية (فاصل 1.4 ثانية)"
+                            } else {
+                                "وجّه الكاميرا نحو الباركود للمسح الفوري"
+                            },
                             color = Color.White,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(16.dp)
-                                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
@@ -239,12 +280,16 @@ fun BarcodeScannerDialog(
 
 @OptIn(ExperimentalGetImage::class)
 @Composable
-private fun CameraBarcodePreview(onBarcodeDetected: (String) -> Unit) {
-    val context = LocalContext.current
+private fun CameraBarcodePreview(
+    continuousMode: Boolean,
+    onBarcodeDetected: (String) -> Unit
+) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val scanner = remember { BarcodeScanning.getClient() }
-    var detectedAlready by remember { mutableStateOf(false) }
+    var lastDetectedCode by remember { mutableStateOf("") }
+    var lastDetectedTime by remember { mutableLongStateOf(0L) }
+    var singleShotDone by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -269,14 +314,30 @@ private fun CameraBarcodePreview(onBarcodeDetected: (String) -> Unit) {
 
                 imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                     val mediaImage = imageProxy.image
-                    if (mediaImage != null && !detectedAlready) {
+                    if (mediaImage != null && (!singleShotDone || continuousMode)) {
                         val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
                         scanner.process(image)
                             .addOnSuccessListener { barcodes ->
-                                val firstValue = barcodes.firstOrNull()?.rawValue
-                                if (!firstValue.isNullOrBlank() && !detectedAlready) {
-                                    detectedAlready = true
-                                    onBarcodeDetected(firstValue)
+                                val firstValue = barcodes.firstOrNull()?.rawValue?.trim()
+                                val now = System.currentTimeMillis()
+                                if (!firstValue.isNullOrBlank()) {
+                                    if (!continuousMode) {
+                                        if (!singleShotDone) {
+                                            singleShotDone = true
+                                            onBarcodeDetected(firstValue)
+                                        }
+                                    } else {
+                                        val cooldownElapsed = if (firstValue == lastDetectedCode) {
+                                            now - lastDetectedTime >= 1450L
+                                        } else {
+                                            now - lastDetectedTime >= 450L
+                                        }
+                                        if (cooldownElapsed) {
+                                            lastDetectedCode = firstValue
+                                            lastDetectedTime = now
+                                            onBarcodeDetected(firstValue)
+                                        }
+                                    }
                                 }
                             }
                             .addOnCompleteListener {
